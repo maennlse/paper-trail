@@ -85,6 +85,9 @@ class ReleaseTests(unittest.TestCase):
                 text,
             )
             self.assertIn("cancel-in-progress: ${{ github.ref_type != 'tag' }}", text)
+            self.assertIn(
+                "${{ github.event.pull_request.draft && 'draft' || 'ready' }}", text
+            )
             self.assertNotIn("  push:", text)
             self.assertIn("ready_for_review", text)
             self.assertIn("uses: $/.github/workflows/preflight.yml", text)
