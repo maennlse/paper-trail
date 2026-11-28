@@ -1969,10 +1969,9 @@ mod tests {
             .unwrap()
             .starts_with(&restored));
         let config = app.service.saved_config().unwrap().unwrap();
-        assert!(config
-            .download_dir
-            .unwrap()
-            .starts_with(root.path().join("Restored")));
+        // The client canonicalizes its documents root, including macOS /var
+        // symlinks and Windows verbatim prefixes. Downloads need not exist yet.
+        assert!(config.download_dir.unwrap().starts_with(&restored));
     }
 
     #[test]
