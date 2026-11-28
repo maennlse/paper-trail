@@ -142,8 +142,11 @@ struct NoteListView: View {
                     .zIndex(1)
                 FolderRailOverlay(
                     newFolder: { showNewFolder = true },
-                    sync: { model.railOpen = false; showSync = true },
-                    editFolder: { folder in model.railOpen = false; pendingFolderEdit = folder }
+                    // Keep the context menu's anchor mounted until its sheet
+                    // dismisses. Removing it during menu dismissal can lose the
+                    // presentation request on iOS 26.
+                    sync: { showSync = true },
+                    editFolder: { folder in pendingFolderEdit = folder }
                 )
                 .transition(.move(edge: .leading))
                 .accessibilityIdentifier("folder-rail")
@@ -156,7 +159,9 @@ struct NoteListView: View {
             catch { return }
             await model.refresh()
         }
-        .sheet(isPresented: $showSync) { SyncSheet().nativeSheet() }
+        .sheet(isPresented: $showSync, onDismiss: { model.railOpen = false }) {
+            SyncSheet().nativeSheet()
+        }
         .sheet(isPresented: $showPreferences) { PreferencesSheet().nativeSheet() }
         .sheet(isPresented: $showNewFolder) { NewFolderSheet() }
         .sheet(item: $export) { NoteExportSheet(export: $0).nativeSheet() }
@@ -169,7 +174,7 @@ struct NoteListView: View {
         .sheet(isPresented: Binding(
             get: { pendingFolderEdit != nil },
             set: { if !$0 { pendingFolderEdit = nil } }
-        )) {
+        ), onDismiss: { model.railOpen = false }) {
             if let folder = pendingFolderEdit { NewFolderSheet(folder: folder) }
         }
         .sheet(isPresented: Binding(

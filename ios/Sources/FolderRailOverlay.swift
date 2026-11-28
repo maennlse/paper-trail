@@ -91,6 +91,7 @@ struct FolderRailOverlay: View {
         .frame(width: 76)
         .controlGlass(radius: 28)
         .padding(.leading, 8).padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { model.railOpen = false }
     }
