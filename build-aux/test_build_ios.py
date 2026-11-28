@@ -18,6 +18,20 @@ import build_ios
 class IOSBuildTests(unittest.TestCase):
     """Exercise build plans without invoking Cargo or Apple tooling."""
 
+    def test_ios26_minimum_preserves_accessibility_surfaces(self) -> None:
+        """Liquid Glass is native-only; accessibility must not depend on OS fallbacks."""
+        root = Path(__file__).resolve().parent.parent
+        project = (root / "ios/project.yml").read_text(encoding="utf-8")
+        self.assertIn('iOS: "26.0"', project)
+        self.assertIn('IPHONEOS_DEPLOYMENT_TARGET: "26.0"', project)
+        glass = (root / "ios/Sources/GlassSurface.swift").read_text(encoding="utf-8")
+        self.assertIn(".glassEffect(", glass)
+        self.assertIn("accessibilityReduceTransparency", glass)
+        self.assertIn("contrast == .increased", glass)
+        self.assertIn(".secondarySystemBackground", glass)
+        self.assertNotIn("#available", glass)
+        self.assertNotIn("fallback(", glass)
+
     def test_runestone_dependency_is_pinned_and_linked(self) -> None:
         """Regenerating the Xcode project must retain the editor dependency."""
         root = Path(__file__).resolve().parent.parent

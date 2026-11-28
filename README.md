@@ -81,7 +81,7 @@ needed. TUI downloads need no GTK, Python, or Rust installation.
 
 ### Experimental iOS client
 
-A native iOS 17+ SwiftUI client shares the Rust core through UniFFI. Build an
+A native iOS 26+ SwiftUI client shares the Rust core through UniFFI. Build an
 **unsigned IPA** using the manual **Unsigned iOS** GitHub Actions workflow, then
 sign/install it with a sideloading tool such as iLoader. No Apple signing
 credentials are needed in CI. See the [iOS build and sideloading guide](docs/ios.md).

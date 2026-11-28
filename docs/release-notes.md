@@ -7,7 +7,7 @@
 - Improved iOS note browsing with bottom search, a `+` button, folder badges,
   upper-right timestamps, and native full-swipe actions with delete confirmation.
 - Native iOS 26 Liquid Glass controls and navigation, with readable content,
-  older-system material fallbacks, and opaque high-contrast/accessibility surfaces.
+  opaque high-contrast/accessibility surfaces, and an iOS 26 minimum requirement.
 - Floating Runestone-powered Find with match counts, navigation, case/matching
   options, and regular expressions; share note text as well as files.
 - Expand Find for tappable match previews; undo-aware Replace and Replace All
@@ -37,7 +37,7 @@ login callback tab from closing automatically; manual close remains available.
 
 ## Downloads
 
-- **iOS 17+, ARM64 (experimental):** `paper-trail-ios-arm64-unsigned.ipa` requires
+- **iOS 26+, ARM64 (experimental):** `paper-trail-ios-arm64-unsigned.ipa` requires
   signing with your chosen sideloading tool before installation. It is not an
   App Store or TestFlight build. No Apple credentials are used in CI. See the
   [iOS build and sideloading guide](https://github.com/maennlse/paper-trail/blob/v0.8.0/docs/ios.md).

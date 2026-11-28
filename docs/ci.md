@@ -13,11 +13,11 @@ CI uses GitHub-hosted runners only; no paid runners or services are configured.
   All six TUI/server targets still build and pass packaging/linkage checks.
 - PR iOS builds produce reusable simulator test bundles. A separate test job runs
   every state test plus folder persistence, Find/share, search/compose, and
-  deletion regression tests on iOS 26, and the existing iOS 18 fallback tests.
+  deletion regression tests on iOS 26. Older iOS versions are not supported.
   Swift packages and Rust build outputs are cached. Test bundles expire after
   one day and are not downloaded by release publication.
-- Release tags keep all target-specific Rust tests, the full iOS 26 UI suite,
-  and iOS 18 fallback coverage. Publication still requires all 17 packages and
+- Release tags keep all target-specific Rust tests and the full iOS 26 UI suite.
+  Publication still requires all 17 packages and
   verified checksums. No tag run cancels another tag run.
 - Manually run **Unsigned iOS** with **full-tests** enabled (the default) to run
   the complete UI suite before a release or when investigating UI changes.

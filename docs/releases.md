@@ -23,7 +23,7 @@ Normal branch pushes and PRs still upload CI artifacts, but do not create releas
 - Native GTK Linux x86_64 and aarch64 `.tar.gz` archives: executable, `README.md`,
   and build/dependency info. GTK packaging validates the ELF architecture.
 - GTK Linux x86_64 and aarch64 `.flatpak` bundles, with runtime-repository information.
-- Experimental iOS 17+ ARM64 unsigned device IPA:
+- Experimental iOS 26+ ARM64 unsigned device IPA:
   `paper-trail-ios-arm64-unsigned.ipa`. Installation requires signing with a
   sideloading tool; no Apple credentials are used in CI. Simulator apps,
   screenshots, and test reports remain CI artifacts, not release assets.

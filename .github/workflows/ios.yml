@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       full-tests:
-        description: Run the complete iOS 26 suite and iOS 18 fallback
+        description: Run the complete iOS 26 suite
         type: boolean
         default: true
   pull_request:
@@ -110,19 +110,6 @@ jobs:
             -resultBundlePath ios/build/UITests.xcresult \
             -parallel-testing-enabled NO \
             test-without-building "${TESTS[@]}"
-      - name: Test material fallback on iOS 18
-        run: |
-          xcrun simctl shutdown all
-          DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for runtime in sorted(d, reverse=True) if "iOS-18-" in runtime for x in d[runtime] if x["name"].startswith("iPhone")))')
-          xcrun simctl bootstatus "$DEVICE_ID" -b
-          TEST_RUN=$(find ios/build/DerivedData/Build/Products -name '*.xctestrun' -print -quit)
-          xcodebuild -xctestrun "$TEST_RUN" \
-            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
-            -resultBundlePath ios/build/FallbackTests.xcresult \
-            -only-testing:PaperTrailStateTests \
-            -only-testing:PaperTrailUITests/PaperTrailUITests/testFindAndPrepareNativeShareWithoutChangingNote \
-            -parallel-testing-enabled NO \
-            test-without-building
       - name: Export simulator screenshots
         if: always()
         run: |
