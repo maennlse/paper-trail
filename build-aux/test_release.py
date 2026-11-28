@@ -85,8 +85,27 @@ class ReleaseTests(unittest.TestCase):
                 text,
             )
             self.assertIn("cancel-in-progress: ${{ github.ref_type != 'tag' }}", text)
-            if workflow != "ios":
-                self.assertIn('branches-ignore: ["dependabot/**"]', text)
+            self.assertNotIn("  push:", text)
+            self.assertIn("ready_for_review", text)
+            self.assertIn("uses: $/.github/workflows/preflight.yml", text)
+            self.assertIn("github.event.pull_request.draft != true", text)
+            self.assertIn("always() && !cancelled()", text)
+
+        # PR shortcuts must not weaken tag builds or their publication gate.
+        for name in ("tui", "server"):
+            text = (root / f".github/workflows/{name}.yml").read_text()
+            self.assertIn("if: github.event_name != 'pull_request'", text)
+            for target in NATIVE_TARGETS:
+                self.assertIn(target, text)
+        ios = (root / ".github/workflows/ios.yml").read_text()
+        self.assertIn("FULL_TESTS: ${{ github.event_name != 'pull_request'", ios)
+        self.assertIn('if [ "$FULL_TESTS" != true ]; then', ios)
+        self.assertIn("-only-testing:PaperTrailStateTests", ios)
+        self.assertIn("Test material fallback on iOS 18", ios)
+        self.assertIn("build-for-testing", ios)
+        self.assertIn("test-without-building", ios)
+        self.assertIn("needs: build", ios)
+        self.assertNotIn("    paths:", ios)
 
     def test_platform_version_drift_prevents_release(self) -> None:
         """The tag gate rejects mismatched native metadata and locked crates."""

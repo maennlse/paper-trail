@@ -3,14 +3,13 @@ name: Unsigned iOS
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      full-tests:
+        description: Run the complete iOS 26 suite and iOS 18 fallback
+        type: boolean
+        default: true
   pull_request:
-    paths:
-      - "ios/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "build-aux/*ios*"
-      - ".github/workflows/ios.yml"
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 concurrency:
@@ -18,7 +17,11 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
-  ios:
+  preflight:
+    uses: $/.github/workflows/preflight.yml
+  build:
+    needs: preflight
+    if: github.event.pull_request.draft != true
     runs-on: macos-15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
@@ -34,41 +37,92 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-directories: target/ios
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ios/build/DerivedData/SourcePackages
+          key: ios-spm-xcode26.2-${{ hashFiles('ios/project.yml') }}
       - name: Install project generator
         run: brew install xcodegen
       - name: Validate iOS packaging and icon assets
         run: python3 -m unittest discover -s build-aux -p test_build_ios.py
-      - name: Test portable Rust and bridge
+      - name: Test portable Rust and bridge for releases
+        if: github.event_name != 'pull_request'
         run: cargo test --locked -p papertrail-core -p papertrail-storage -p papertrail-crypto -p papertrail-sync -p papertrail-ffi
       - name: Build unsigned device and simulator apps
         run: python3 build-aux/build_ios.py --output-dir dist/ios
-      - name: Run simulator UI and state tests
+      - name: Compile simulator tests once
         run: |
-          DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for runtime in sorted(d, reverse=True) if "iOS-26-" in runtime for x in d[runtime] if x["name"].startswith("iPhone")))')
-          xcrun simctl bootstatus "$DEVICE_ID" -b
           xcodebuild -project ios/PaperTrail.xcodeproj -scheme PaperTrail \
             -configuration Release -sdk iphonesimulator \
-            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath ios/build/DerivedData \
+            build-for-testing CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= ARCHS=arm64
+      - name: Preserve simulator executables and symlinks
+        run: tar -czf ios-test-build.tar.gz -C ios/build/DerivedData/Build Products
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-test-build
+          path: ios-test-build.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paper-trail-ios-unsigned
+          path: dist/ios/**
+          if-no-files-found: error
+
+  simulator:
+    needs: build
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      FULL_TESTS: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full-tests) }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-test-build
+      - name: Restore simulator test products
+        run: |
+          mkdir -p ios/build/DerivedData/Build
+          tar -xzf ios-test-build.tar.gz -C ios/build/DerivedData/Build
+      - name: Run simulator UI and state tests
+        run: |
+          TEST_RUN=$(find ios/build/DerivedData/Build/Products -name '*.xctestrun' -print -quit)
+          test -n "$TEST_RUN"
+          TESTS=()
+          if [ "$FULL_TESTS" != true ]; then
+            TESTS+=("-only-testing:PaperTrailStateTests")
+            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testMoveNoteAndEditFolderPersist")
+            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFindAndPrepareNativeShareWithoutChangingNote")
+            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testBottomSearchAndPlusCompose")
+            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFullSwipeDeleteStillRequiresConfirmationAndCancelKeepsTheNote")
+          fi
+          DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for runtime in sorted(d, reverse=True) if "iOS-26-" in runtime for x in d[runtime] if x["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$DEVICE_ID" -b
+          xcodebuild -xctestrun "$TEST_RUN" \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
             -resultBundlePath ios/build/UITests.xcresult \
             -parallel-testing-enabled NO \
-            test CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-             CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= ARCHS=arm64
+            test-without-building "${TESTS[@]}"
       - name: Test material fallback on iOS 18
         run: |
           xcrun simctl shutdown all
           DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for runtime in sorted(d, reverse=True) if "iOS-18-" in runtime for x in d[runtime] if x["name"].startswith("iPhone")))')
           xcrun simctl bootstatus "$DEVICE_ID" -b
-          xcodebuild -project ios/PaperTrail.xcodeproj -scheme PaperTrail \
-            -configuration Release -sdk iphonesimulator \
+          TEST_RUN=$(find ios/build/DerivedData/Build/Products -name '*.xctestrun' -print -quit)
+          xcodebuild -xctestrun "$TEST_RUN" \
             -destination "platform=iOS Simulator,id=$DEVICE_ID" \
-            -derivedDataPath ios/build/DerivedData \
             -resultBundlePath ios/build/FallbackTests.xcresult \
             -only-testing:PaperTrailStateTests \
             -only-testing:PaperTrailUITests/PaperTrailUITests/testFindAndPrepareNativeShareWithoutChangingNote \
             -parallel-testing-enabled NO \
-            test-without-building CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= ARCHS=arm64
+            test-without-building
       - name: Export simulator screenshots
         if: always()
         run: |
@@ -84,14 +138,21 @@ jobs:
           path: ios/build/screenshots
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: paper-trail-ios-unsigned
-          path: dist/ios/**
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: paper-trail-ios-test-results
           path: ios/build/*.xcresult
           if-no-files-found: ignore
+
+  # Keep the existing required check fail-closed if build/preflight/tests fail.
+  ios:
+    needs: [preflight, build, simulator]
+    if: always() && !cancelled() && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful build and simulator tests
+        env:
+          PREFLIGHT: ${{ needs.preflight.result }}
+          BUILD: ${{ needs.build.result }}
+          TESTS: ${{ needs.simulator.result }}
+        run: test "$PREFLIGHT" = success && test "$BUILD" = success && test "$TESTS" = success

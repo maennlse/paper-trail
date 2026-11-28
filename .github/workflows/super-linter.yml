@@ -3,14 +3,14 @@ name: Super Linter
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
-      - master
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
   statuses: write
+concurrency:
+  group: lint-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:

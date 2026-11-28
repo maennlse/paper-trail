@@ -13,4 +13,8 @@ for _ in 1 2 3 4 5; do
 	if [ -S /tmp/.X11-unix/X99 ]; then break; fi
 	sleep 1
 done
-cargo test --workspace --locked -- --test-threads=1
+if [ "${PAPERTRAIL_DESKTOP_ONLY:-0}" = 1 ]; then
+	cargo test -p papertrail-desktop --locked -- --test-threads=1
+else
+	cargo test --workspace --locked -- --test-threads=1
+fi
