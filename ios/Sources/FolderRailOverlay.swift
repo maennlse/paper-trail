@@ -16,15 +16,10 @@ struct FolderRailOverlay: View {
                          selected: model.selectedFolder == nil) { model.select(nil) }
                         .accessibilityLabel("All Notes")
                     ForEach(model.folders, id: \.path) { folder in
-                        tile(badge: folder.badge,
-                             color: Color(folderHex: folder.color),
-                             selected: model.selectedFolder == folder.path) {
-                            model.select(folder.path)
-                        }
-                        .accessibilityLabel(folder.name)
-                        // Attach the menu before the drag interaction so a lift
-                        // can become a drag instead of being consumed by the menu.
-                        .contextMenu {
+                        // A primary-action Menu selects on tap and opens folder
+                        // actions on long press without a context-preview lift.
+                        // The latter can stall when combined with drag + glass.
+                        Menu {
                             Button("Edit Folder…", systemImage: "pencil") { editFolder(folder) }
                             Button("Move Up", systemImage: "arrow.up") {
                                 Task { await model.moveFolder(folder.path, by: -1) }
@@ -32,7 +27,16 @@ struct FolderRailOverlay: View {
                             Button("Move Down", systemImage: "arrow.down") {
                                 Task { await model.moveFolder(folder.path, by: 1) }
                             }.disabled(model.folders.last?.path == folder.path)
+                        } label: {
+                            tileLabel(badge: folder.badge,
+                                      color: Color(folderHex: folder.color),
+                                      selected: model.selectedFolder == folder.path)
+                        } primaryAction: {
+                            model.select(folder.path)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(folder.name)
+                        .accessibilityAddTraits(model.selectedFolder == folder.path ? [.isSelected] : [])
                         .draggable(folder.path)
                         .dropDestination(for: String.self) { paths, location in
                             guard paths.count == 1, let source = paths.first,
@@ -99,7 +103,14 @@ struct FolderRailOverlay: View {
     private func tile(badge: String, color: Color,
                       selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            FolderBadge(badge: badge, color: color)
+            tileLabel(badge: badge, color: color, selected: selected)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func tileLabel(badge: String, color: Color, selected: Bool) -> some View {
+        FolderBadge(badge: badge, color: color)
             .background(selected ? color.opacity(0.15) : .clear,
                         in: RoundedRectangle(cornerRadius: 10))
             .overlay {
@@ -110,9 +121,6 @@ struct FolderRailOverlay: View {
                     }
                 }
             }
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
 }

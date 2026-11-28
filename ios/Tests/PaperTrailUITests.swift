@@ -225,7 +225,7 @@ final class PaperTrailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["folder-color-coral"].isSelected)
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 10))
-        // Repeated context-menu presentation must not lose the sheet request
+        // Repeated folder-menu presentation must not lose the sheet request
         // when the menu's native dismissal animation overlaps the rail.
         app.buttons["folder-toggle"].tap()
         app.buttons["Writing"].press(forDuration: 1)

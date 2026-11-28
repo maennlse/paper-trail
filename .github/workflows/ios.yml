@@ -99,6 +99,8 @@ jobs:
           if [ "$FULL_TESTS" != true ]; then
             TESTS+=("-only-testing:PaperTrailStateTests")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testMoveNoteAndEditFolderPersist")
+            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFolderDragOrderPersists")
+            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testRailAndPlainTextRoundTrip")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFindAndPrepareNativeShareWithoutChangingNote")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testBottomSearchAndPlusCompose")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFullSwipeDeleteStillRequiresConfirmationAndCancelKeepsTheNote")

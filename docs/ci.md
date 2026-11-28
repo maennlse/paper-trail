@@ -12,7 +12,7 @@ CI uses GitHub-hosted runners only; no paid runners or services are configured.
   Neovim integration tests. GTK tests and Clippy run on both Linux architectures.
   All six TUI/server targets still build and pass packaging/linkage checks.
 - PR iOS builds produce reusable simulator test bundles. A separate test job runs
-  every state test plus folder persistence, Find/share, search/compose, and
+  every state test plus folder selection/reordering/persistence, Find/share, search/compose, and
   deletion regression tests on iOS 26. Older iOS versions are not supported.
   Swift packages and Rust build outputs are cached. Test bundles expire after
   one day and are not downloaded by release publication.
