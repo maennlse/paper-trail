@@ -218,8 +218,19 @@ final class PaperTrailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Writing"].waitForExistence(timeout: 5))
         app.buttons["Writing"].press(forDuration: 1)
         app.buttons["Edit Folder…"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Folder"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textFields["new-folder-name"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.textFields["new-folder-name"].value as? String, "Writing")
         XCTAssertTrue(app.buttons["folder-color-coral"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["folder-color-coral"].isSelected)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 10))
+        // Repeated context-menu presentation must not lose the sheet request
+        // when the menu's native dismissal animation overlaps the rail.
+        app.buttons["folder-toggle"].tap()
+        app.buttons["Writing"].press(forDuration: 1)
+        app.buttons["Edit Folder…"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Folder"].waitForExistence(timeout: 10))
     }
 
     func testFindAndPrepareNativeShareWithoutChangingNote() {
