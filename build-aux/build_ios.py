@@ -92,8 +92,8 @@ def build_commands(root: Path) -> list[list[str]]:
             "swift",
             "--out-dir",
             str(root / "ios/Generated"),
-            "--config",
-            str(root / "crates/papertrail-ffi/uniffi.toml"),
+            # UniFFI discovers the crate-local uniffi.toml through Cargo
+            # metadata. Its --config flag now means a global override file.
         ],
     ]
     for target in TARGETS.values():

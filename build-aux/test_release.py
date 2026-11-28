@@ -74,6 +74,20 @@ class ReleaseTests(unittest.TestCase):
         ios = (root / ".github/workflows/ios.yml").read_text()
         self.assertIn("  workflow_call:", ios)
 
+    def test_branch_ci_coalesces_without_cancelling_release_jobs(self) -> None:
+        """Use distinct reusable-workflow groups; tags must never cancel siblings."""
+        root = Path(__file__).resolve().parent.parent
+        for workflow in ("rust", "tui", "server", "ios"):
+            text = (root / f".github/workflows/{workflow}.yml").read_text()
+            self.assertIn(
+                f"group: {workflow}-"
+                "${{ github.ref_type }}-${{ github.head_ref || github.ref_name }}",
+                text,
+            )
+            self.assertIn("cancel-in-progress: ${{ github.ref_type != 'tag' }}", text)
+            if workflow != "ios":
+                self.assertIn('branches-ignore: ["dependabot/**"]', text)
+
     def test_platform_version_drift_prevents_release(self) -> None:
         """The tag gate rejects mismatched native metadata and locked crates."""
         root = Path(__file__).resolve().parent.parent

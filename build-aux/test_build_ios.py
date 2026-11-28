@@ -108,6 +108,7 @@ class IOSBuildTests(unittest.TestCase):
             self.assertIn("CODE_SIGNING_ALLOWED=NO", commands)
             self.assertIn("ARCHS=arm64", commands)
             self.assertNotIn("-allowProvisioningUpdates", commands)
+            self.assertNotIn("--config", commands)
 
     def test_linux_fails_before_writing_outputs(self) -> None:
         """Unsupported hosts fail before creating build or artifact directories."""

@@ -34,7 +34,7 @@ behavior still need verification on Apple's platforms.
 ## Build on a Mac
 
 Prerequisites: Apple Silicon macOS, Xcode 26.2 with iOS/simulator SDKs, Python 3.11+,
-Rust stable (1.88+), and XcodeGen. Install prerequisites yourself; build helpers
+Rust stable (1.91+), and XcodeGen. Install prerequisites yourself; build helpers
 do not install tools.
 
 ```sh
