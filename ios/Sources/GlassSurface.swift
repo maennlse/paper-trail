@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
 
+private struct ReducedTestAnimationsKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var reducedTestAnimations: Bool {
+        get { self[ReducedTestAnimationsKey.self] }
+        set { self[ReducedTestAnimationsKey.self] = newValue }
+    }
+}
+
 /// Glass belongs to the control layer, never the note's reading/editing surface.
 private struct GlassSurface: ViewModifier {
     let radius: CGFloat
     let interactive: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.reducedTestAnimations) private var reducedTestAnimations
     @Environment(\.colorSchemeContrast) private var contrast
 
     @ViewBuilder
@@ -18,7 +31,8 @@ private struct GlassSurface: ViewModifier {
                         .allowsHitTesting(false)
                 }
         } else {
-            content.glassEffect(interactive ? .regular.interactive() : .regular,
+            content.glassEffect(interactive && !reduceMotion && !reducedTestAnimations
+                               ? .regular.interactive() : .regular,
                                 in: RoundedRectangle(cornerRadius: radius))
         }
     }

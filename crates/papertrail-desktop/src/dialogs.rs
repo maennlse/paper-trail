@@ -526,7 +526,8 @@ impl Desktop {
                 group = Some(button.clone());
             }
             let token = format!("preset-{index}");
-            button.set_active(selected == token);
+            button.set_tooltip_text(Some(colors::PRESET_NAMES[index]));
+            button.set_active(colors::hex(&selected) == *color);
             let chosen = chosen.clone();
             button.connect_toggled(move |b| {
                 if b.is_active() {

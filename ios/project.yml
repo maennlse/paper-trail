@@ -19,7 +19,7 @@ settings:
     CODE_SIGNING_REQUIRED: NO
     DEVELOPMENT_TEAM: ""
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "0.8.1"
+    MARKETING_VERSION: "0.8.2"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   PaperTrail:
@@ -64,6 +64,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Paper Trail
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
@@ -107,6 +109,7 @@ targets:
       - Sources/NoteFindState.swift
       - Sources/SyncTriggerState.swift
       - Sources/AppVersion.swift
+      - Sources/UITestConfiguration.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

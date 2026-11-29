@@ -50,6 +50,10 @@
   new conflict-copy ID; retain the remote version at its original ID. Authenticated
   tombstones stop resurrection. The server does not merge ciphertext. No automatic
   history/tombstone expiry is defined or implemented.
+  Conflict-copy publication is journaled before creating files, and replay reuses
+  its identity. Rejection of a fresh note ID stops the run rather than recursively
+  creating copies. Local collision filenames and settings observations are kept
+  separate from synced names/metadata to prevent echo revisions.
   GTK's direct trash button and TUI's `:sync-folders` deletion confirmation offer
   permanent server erasure while keeping local files. Both keep the configuration
   dialog/picker open and preserve other draft selections. An encrypted, monotonic

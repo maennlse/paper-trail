@@ -49,6 +49,12 @@ fresh, non-overwriting output directories with SHA-256 checksums. Generated
 bindings/project/Info.plist and intermediate builds are ignored by Git; the
 project's source of truth is `ios/project.yml`.
 
+The displayed version comes from the processed app's `Info.plist`.
+`CFBundleShortVersionString` inherits `MARKETING_VERSION`, matching the Cargo
+workspace/release version; `CFBundleVersion` inherits `CURRENT_PROJECT_VERSION`
+and is shown separately in parentheses. Packaging checks both built device and
+simulator bundles against Cargo and rejects version drift before creating archives.
+
 The app's asset catalog includes an opaque 1024px icon rendered from the existing
 Paper Trail SVG logo on a light background. Xcode generates the required device
 sizes; iOS applies the corner mask. The committed PNG needs no image tools during
@@ -75,8 +81,10 @@ remain clear reading surfaces, without stacked blur or tinted text backgrounds.
 The library has a floating search capsule between circular folder and **+**
 controls. The editor uses **Done** and a **Note actions** menu, with a separate
 save/language accessory. Sheets use the system presentation and drag indicator.
-Tap a folder badge to select it, long-press it for actions, or drag the adjacent
-reorder grip to move it. Move Up/Down actions remain available to VoiceOver.
+Tap a folder badge to select it, or right-click/long-press it for editing and
+Move Up/Down actions. Badge drag-and-drop is not supported; reordering is also
+available to VoiceOver.
+Its add-folder and sync controls use native circular Liquid Glass buttons.
 
 Older iOS versions are not supported. Reduce Transparency and Increase Contrast
 replace custom glass with opaque, outlined surfaces.
@@ -85,6 +93,21 @@ labels and Dynamic Type. Native system components handle their own accessibility
 CI builds with Xcode 26.2, runs state and focused UI tests on iOS 26 for PRs,
 and runs the full iOS 26 suite for releases.
 Physical-device appearance, landscape, large text, and VoiceOver need manual review.
+
+### Simulator CI performance
+
+Simulator boot starts before test artifacts are downloaded/restored. Tests still
+wait for boot readiness and use an explicit ARM64 destination with
+`test-without-building`; the final iOS check requires all selected tests to pass.
+
+Routine functional UI tests request reduced app animations through
+`PAPERTRAIL_TEST_REDUCE_ANIMATIONS=1`. This flag is honored **only in simulator
+builds with a valid, isolated UUID `PAPERTRAIL_TEST_PROFILE`**. It disables UIKit
+and SwiftUI app animations and reduces motion in the app's SwiftUI controls;
+it does not disable XCTest synchronization or skip assertions. Native folder-menu
+ordering coverage and readme screenshot capture explicitly retain normal animations.
+Physical-device builds and ordinary user launches are unaffected. CI logs include
+test timings so reductions in animation-idle waits can be measured, not assumed.
 
 ## Storage and UI behavior
 
@@ -107,11 +130,18 @@ Physical-device appearance, landscape, large text, and VoiceOver need manual rev
   the note overview and sidebar reuse the same badge and shared initials.
 - The 76pt rail overlays a dimmed list without reflow. Open it with the sidebar
   button or a rightward left-edge swipe; dismiss with a scrim tap or left swipe
-  on the scrim. Folder gestures are reserved for native drag and drop.
+  on the scrim. Folder badges expose a native right-click/long-press action menu.
 - Colored folder silhouettes, initials, and selection indicators follow GTK.
-  Drag folders above/below another folder to reorder them. All Notes stays fixed;
-  Move Up/Down context-menu and accessibility actions offer the same ordering.
+  Use Move Up/Down in the right-click/long-press menu or accessibility actions
+  to reorder folders. All Notes stays fixed. A native collection view provides
+  scrolling, selection, and context menus, with badge drag-and-drop disabled.
   The order is persisted locally without changing the default compose folder.
+- Registered folders in Preferences have separate glass pencil and disconnect
+  buttons. Editing changes only the display name/color. Disconnecting requires
+  confirmation, removes the bookmark on this device and pauses its folder sync;
+  it never deletes local files or remote notes.
+- Background sync does not display progress text above the note list. The sidebar
+  sync icon animates during work; failures remain visible with recovery actions.
 - Notes autosave after a short debounce. Failed/conflicting writes retain the
   editor state and offer **Save a Copy** without overwriting the external edit.
 - Swipe right on a note to pin/unpin, or left to rename/delete. Full swipes activate

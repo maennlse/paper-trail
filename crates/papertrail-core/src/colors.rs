@@ -3,6 +3,10 @@ pub const PRESETS: [&str; 12] = [
     "#d49b16", "#7a9a01", "#1ea672", "#148085", "#0f81b8", "#2563c9", "#6f5bd6", "#a44ab8",
     "#d6457b", "#c13f3f", "#d86a1f", "#8d5a3b",
 ];
+pub const PRESET_NAMES: [&str; 12] = [
+    "Amber", "Olive", "Green", "Teal", "Cyan", "Blue", "Violet", "Purple", "Pink", "Red", "Orange",
+    "Brown",
+];
 
 pub fn normalize(value: &serde_json::Value) -> String {
     if let Some(n) = value.as_i64() {

@@ -1,8 +1,8 @@
 use super::*;
 use std::cell::RefCell;
 #[derive(Default)]
-struct Memory {
-    revisions: RefCell<Vec<Revision>>,
+pub(super) struct Memory {
+    pub(super) revisions: RefCell<Vec<Revision>>,
     erased: RefCell<BTreeSet<String>>,
 }
 impl Remote for Memory {
@@ -612,7 +612,7 @@ fn deleting_a_folder_preserves_notes_and_deferred_moves_already_moved_elsewhere(
     );
 }
 
-fn setup(root: &Path, name: &str, a: &Account, v: &Vault) -> (Engine, Config, Settings) {
+pub(super) fn setup(root: &Path, name: &str, a: &Account, v: &Vault) -> (Engine, Config, Settings) {
     let notes = root.join(name).join("Notes");
     fs::create_dir_all(&notes).unwrap();
     let mut e = Engine::open(root.join(name).join("sync/state.json")).unwrap();
@@ -799,7 +799,7 @@ fn legacy_journals_upgrade_without_resetting_checkpoints_and_unknown_versions_fa
     legacy["version"] = serde_json::json!(1);
     fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
     let e = Engine::open(path.clone()).unwrap();
-    assert_eq!(e.state.version, 3);
+    assert_eq!(e.state.version, 4);
     assert_eq!(e.state.cursor, 17);
     assert_eq!(e.state.highwater, 19);
     e.save().unwrap();
@@ -1517,6 +1517,8 @@ fn simultaneous_initial_catalogs_adopt_the_winning_confirmed_legacy_ids() {
             head: Some(old.id.clone()),
             baseline: Some(data),
             deleted: false,
+            local_filename: None,
+            observed_metadata: None,
         },
     );
     e.remember(&old, 1).unwrap();

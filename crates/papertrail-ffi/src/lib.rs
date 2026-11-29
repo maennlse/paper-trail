@@ -45,6 +45,26 @@ pub struct FolderInfo {
     pub badge: String,
 }
 #[derive(Clone, uniffi::Record)]
+pub struct FolderColorPreset {
+    pub token: String,
+    pub name: String,
+    pub hex: String,
+}
+
+/// Native pickers use exactly the same palette as desktop and terminal clients.
+#[uniffi::export]
+pub fn folder_color_presets() -> Vec<FolderColorPreset> {
+    colors::PRESETS
+        .iter()
+        .enumerate()
+        .map(|(index, hex)| FolderColorPreset {
+            token: format!("preset-{index}"),
+            name: colors::PRESET_NAMES[index].into(),
+            hex: (*hex).into(),
+        })
+        .collect()
+}
+#[derive(Clone, uniffi::Record)]
 pub struct NoteInfo {
     pub path: String,
     pub title: String,
@@ -335,7 +355,7 @@ impl PaperTrailClient {
             settings.theme_mode = "light".into();
             settings
                 .folder_colors
-                .insert(settings.notes_dir.clone(), "preset-5".into());
+                .insert(settings.notes_dir.clone(), "preset-0".into());
         }
         // Materialize defaults before sync so metadata updates are persisted.
         let mut settings = settings_file.save_merged(&settings, &settings, &documents)?;
@@ -398,7 +418,7 @@ impl PaperTrailClient {
                         .folder_colors
                         .get(path)
                         .map(String::as_str)
-                        .unwrap_or("preset-5"),
+                        .unwrap_or("preset-0"),
                 ),
             });
             if query.trim().is_empty()
@@ -418,7 +438,10 @@ impl PaperTrailClient {
             };
             for entry in entries {
                 let path = entry?.path();
-                if !path.is_file() || fs::symlink_metadata(&path)?.file_type().is_symlink() {
+                if papertrail_storage::is_note_staging_file(&path)
+                    || !path.is_file()
+                    || fs::symlink_metadata(&path)?.file_type().is_symlink()
+                {
                     continue;
                 }
                 let bytes = match fs::read(&path) {
@@ -466,7 +489,7 @@ impl PaperTrailClient {
                                 .folder_colors
                                 .get(parent)
                                 .map(String::as_str)
-                                .unwrap_or("preset-5"),
+                                .unwrap_or("preset-0"),
                         ),
                         pinned: settings.pinned_notes.contains(&note.path),
                     }
@@ -1072,6 +1095,21 @@ impl PaperTrailClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_folder_palette_and_defaults_match_shared_colors() {
+        let presets = folder_color_presets();
+        assert_eq!(presets.len(), colors::PRESETS.len());
+        for (index, preset) in presets.iter().enumerate() {
+            assert_eq!(preset.token, format!("preset-{index}"));
+            assert_eq!(preset.hex, colors::hex(&preset.token));
+            assert_eq!(preset.name, colors::PRESET_NAMES[index]);
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let app = client(temp.path());
+        let snapshot = app.snapshot(None, String::new()).unwrap();
+        assert_eq!(snapshot.folders[0].color, presets[0].hex);
+    }
+
     fn client(root: &Path) -> Arc<PaperTrailClient> {
         PaperTrailClient::new(
             root.join("Documents").to_string_lossy().into(),
@@ -2008,7 +2046,7 @@ mod tests {
         let app = client(root.path());
         let snapshot = app.snapshot(None, "".into()).unwrap();
         assert_eq!(snapshot.appearance, "light");
-        assert_eq!(snapshot.folders[0].color, colors::hex("preset-5"));
+        assert_eq!(snapshot.folders[0].color, colors::hex("preset-0"));
         app.add_folder("Journal".into(), "#abc".into()).unwrap();
         let folder = root
             .path()

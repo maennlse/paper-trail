@@ -3,7 +3,8 @@ import SwiftUI
 
 extension Color {
     init(folderHex: String) {
-        let value = UInt64(folderHex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0x2563c9
+        let value = UInt64(folderHex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16)
+            ?? UInt64(folderColorPresets()[0].hex.dropFirst(), radix: 16)!
         self.init(.sRGB, red: Double((value >> 16) & 255) / 255,
                   green: Double((value >> 8) & 255) / 255,
                   blue: Double(value & 255) / 255, opacity: 1)
@@ -13,6 +14,7 @@ extension Color {
 struct NoteListView: View {
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.reducedTestAnimations) private var reducedTestAnimations
     @State private var showSync = false
     @State private var showPreferences = false
     @State private var showNewFolder = false
@@ -20,6 +22,7 @@ struct NoteListView: View {
     @State private var pendingRename: NoteInfo?
     @State private var pendingMove: NoteInfo?
     @State private var pendingFolderEdit: FolderInfo?
+    @State private var folderEditActive = false
     @State private var export: NoteExport?
     @State private var exporting = false
 
@@ -27,8 +30,9 @@ struct NoteListView: View {
         ZStack(alignment: .leading) {
             NavigationStack {
                 VStack(spacing: 0) {
-                    if model.syncing || model.syncFeedback.failure != nil {
-                        SyncFeedbackView(settings: { showSync = true }, showLastSync: false)
+                    if model.syncFeedback.failure != nil {
+                        SyncFeedbackView(settings: { showSync = true }, showLastSync: false,
+                                         showProgress: false)
                             .padding(.horizontal, 16).padding(.bottom, 8)
                     }
                     if let warning = model.storageWarning ?? model.snapshot?.unavailableFolders.first {
@@ -92,6 +96,7 @@ struct NoteListView: View {
                             .controlGlass(radius: 27, interactive: true)
                             .accessibilityLabel("Show folders")
                             .accessibilityIdentifier("folder-toggle")
+                            .disabled(folderEditActive)
                             LibrarySearchBar(text: $model.query)
                             Button { Task { await model.compose() } } label: {
                                 Image(systemName: "plus").font(.title2.weight(.medium))
@@ -146,14 +151,18 @@ struct NoteListView: View {
                     // dismisses. Removing it during menu dismissal can lose the
                     // presentation request on iOS 26.
                     sync: { showSync = true },
-                    editFolder: { folder in pendingFolderEdit = folder }
+                    editFolder: { folder in
+                        folderEditActive = true
+                        pendingFolderEdit = folder
+                    }
                 )
                 .transition(.move(edge: .leading))
                 .accessibilityIdentifier("folder-rail")
                 .zIndex(2)
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.88), value: model.railOpen)
+        .animation(reduceMotion || reducedTestAnimations ? nil :
+                   .spring(response: 0.32, dampingFraction: 0.88), value: model.railOpen)
         .task(id: model.query) {
             do { try await Task.sleep(for: .milliseconds(150)) }
             catch { return }
@@ -174,7 +183,10 @@ struct NoteListView: View {
         .sheet(isPresented: Binding(
             get: { pendingFolderEdit != nil },
             set: { if !$0 { pendingFolderEdit = nil } }
-        ), onDismiss: { model.railOpen = false }) {
+        ), onDismiss: {
+            model.railOpen = false
+            folderEditActive = false
+        }) {
             if let folder = pendingFolderEdit { NewFolderSheet(folder: folder) }
         }
         .sheet(isPresented: Binding(

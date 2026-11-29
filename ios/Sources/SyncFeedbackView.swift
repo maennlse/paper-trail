@@ -6,10 +6,11 @@ struct SyncFeedbackView: View {
     let settings: () -> Void
     var showStatus = true
     var showLastSync = true
+    var showProgress = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if showStatus && model.syncing {
+            if showStatus && showProgress && model.syncing {
                 ProgressView("Syncing… Local saving is separate.")
                     .font(.caption)
             } else if showStatus, let failure = model.syncFeedback.failure {

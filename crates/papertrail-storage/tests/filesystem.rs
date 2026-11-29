@@ -2,6 +2,35 @@ use papertrail_core::{Session, Store};
 use papertrail_storage::{atomic_write, Repository, SettingsFile, SUMMARY_CHAR_LIMIT};
 
 #[test]
+fn atomic_create_is_private_complete_and_never_clobbers_a_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    papertrail_storage::atomic_create(&path, b"complete note").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"complete note");
+    assert!(papertrail_storage::atomic_create(&path, b"replacement").is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"complete note");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn note_listing_excludes_reserved_staging_files_only() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(".papertrail-tmp-pending"), "partial").unwrap();
+    fs::write(dir.path().join(".personal-note"), "keep").unwrap();
+    let notes = Repository.list(dir.path()).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].path, dir.path().join(".personal-note"));
+}
+
+#[test]
 fn newest_first_with_deterministic_timestamps() {
     let dir = tempfile::tempdir().unwrap();
     let older = dir.path().join("older");

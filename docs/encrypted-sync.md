@@ -22,8 +22,8 @@ The encrypted format is a transport/history format, not a conversion of note fil
 `papertrail-crypto` defines portable envelopes. `papertrail-sync` supplies HTTPS,
 native public-client OAuth, a durable local journal/outbox, and reconciliation.
 `papertrail-server` authenticates and stores opaque revisions in SQLite.
-Only GTK, TUI and the sync server are currently included. Shared behavior remains
-portable without maintaining a separate mobile client or binding generator.
+GTK, TUI, and the native iOS client share the Rust sync engine; iOS accesses it
+through UniFFI.
 
 Sync is opt-in for explicitly selected folders. GTK Configure Sync is prefilled and
 lists local/known remote folders with selection checkboxes and directory mapping
@@ -34,10 +34,18 @@ note. It holds opaque-ID/path mappings, plaintext comparison baselines, known
 revision digests, pending writes/downloads, and high-water marks. It is private
 local data, **not** a server upload or an encrypted export. Do not casually delete
 it: that also discards rollback knowledge and file identities.
-The local journal is version 3 and configuration version 2. V1/V2 journals upgrade
-without resetting IDs/checkpoints. Update both desktop and TUI when sharing a
+The local journal is version 4 and configuration version 2. V1–V3 journals upgrade
+without resetting IDs/checkpoints. Update desktop, TUI, and iOS when sharing a
 profile; older clients fail closed instead of dropping folder mappings or deferred
 revisions. **Upgrade the server first:** it must accept v2 encrypted revisions.
+
+V4 journals conflict-copy identity, content, and destination before publishing
+files, so interrupted retries reuse the same copy. Collision-avoidance filenames
+remain local instead of becoming synced renames. Last-observed local note metadata
+is tracked separately from downloaded baselines so a failed settings update does
+not echo stale pin/language values back to other devices. Files prefixed
+`.papertrail-tmp-` are reserved for atomic-write staging and excluded from note
+listing and sync. Do not use that prefix for your own notes.
 The existing vault/key envelope and AEAD blob formats stay v1; passphrases, recovery
 keys and plaintext working files do not need conversion or replacement.
 
