@@ -26,8 +26,8 @@ final class PaperTrailUITests: XCTestCase {
         name.tap()
         name.typeText("Green notes")
         app.buttons["Create"].tap()
-        XCTAssertTrue(app.buttons["Green notes"].waitForExistence(timeout: 10))
-        app.buttons["Green notes"].tap()
+        XCTAssertTrue(railFolder("Green notes", in: app).waitForExistence(timeout: 10))
+        railFolder("Green notes", in: app).tap()
         XCTAssertTrue(app.navigationBars["Green notes"].waitForExistence(timeout: 10))
     }
 
@@ -138,8 +138,8 @@ final class PaperTrailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["folder-toggle"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 20))
         app.buttons["folder-toggle"].tap()
-        let source = app.buttons["Personal"]
-        let target = app.buttons["Work Notes"]
+        let source = railFolder("Personal", in: app)
+        let target = railFolder("Work Notes", in: app)
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertFalse(app.images["folder-drag-Personal"].exists)
         XCTAssertFalse(app.images["folder-drag-Work Notes"].exists)
@@ -162,8 +162,8 @@ final class PaperTrailUITests: XCTestCase {
         let app = fixtureApp(reduceAnimations: false)
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 20))
         app.buttons["folder-toggle"].tap()
-        let source = app.buttons["Personal"]
-        let target = app.buttons["Work Notes"]
+        let source = railFolder("Personal", in: app)
+        let target = railFolder("Work Notes", in: app)
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertTrue(target.waitForExistence(timeout: 5))
         XCTAssertFalse(app.images["folder-drag-Personal"].exists)
@@ -232,14 +232,14 @@ final class PaperTrailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["folder-edit-Personal"].exists)
         app.buttons["Done"].tap()
         app.buttons["folder-toggle"].tap()
-        XCTAssertTrue(app.buttons["Personal"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Writing"].exists)
+        XCTAssertTrue(railFolder("Personal", in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(railFolder("Writing", in: app).exists)
         app.terminate()
         app.launch()
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 20))
         app.buttons["folder-toggle"].tap()
-        XCTAssertTrue(app.buttons["Personal"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Writing"].exists)
+        XCTAssertTrue(railFolder("Personal", in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(railFolder("Writing", in: app).exists)
     }
 
     func testCaptureReadmeScreenshots() {
@@ -253,7 +253,7 @@ final class PaperTrailUITests: XCTestCase {
             predicate: NSPredicate(format: "exists == false"), object: app.staticTexts["sample.bin"])
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
         app.buttons["folder-toggle"].tap()
-        XCTAssertTrue(app.buttons["Personal"].waitForExistence(timeout: 5))
+        XCTAssertTrue(railFolder("Personal", in: app).waitForExistence(timeout: 5))
         let library = XCTAttachment(screenshot: app.screenshot())
         library.name = "ios-library"
         library.lifetime = .keepAlways
@@ -279,7 +279,7 @@ final class PaperTrailUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS %@", "Folder: Work Notes")).firstMatch
         XCTAssertTrue(folderBadge.waitForExistence(timeout: 10))
         app.buttons["folder-toggle"].tap()
-        app.buttons["Work Notes"].press(forDuration: 1)
+        railFolder("Work Notes", in: app).press(forDuration: 1)
         app.buttons["Edit Folder…"].tap()
         let name = app.textFields["new-folder-name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
@@ -295,8 +295,8 @@ final class PaperTrailUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 20))
         app.buttons["folder-toggle"].tap()
-        XCTAssertTrue(app.buttons["Writing"].waitForExistence(timeout: 5))
-        app.buttons["Writing"].press(forDuration: 1)
+        XCTAssertTrue(railFolder("Writing", in: app).waitForExistence(timeout: 5))
+        railFolder("Writing", in: app).press(forDuration: 1)
         app.buttons["Edit Folder…"].tap()
         XCTAssertTrue(app.navigationBars["Edit Folder"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.textFields["new-folder-name"].waitForExistence(timeout: 10))
@@ -308,7 +308,7 @@ final class PaperTrailUITests: XCTestCase {
         // Repeated folder-menu presentation must not lose the sheet request
         // when the menu's native dismissal animation overlaps the rail.
         app.buttons["folder-toggle"].tap()
-        app.buttons["Writing"].press(forDuration: 1)
+        railFolder("Writing", in: app).press(forDuration: 1)
         app.buttons["Edit Folder…"].tap()
         XCTAssertTrue(app.navigationBars["Edit Folder"].waitForExistence(timeout: 10))
     }
@@ -534,6 +534,10 @@ final class PaperTrailUITests: XCTestCase {
 
     private func librarySearch(in app: XCUIApplication) -> XCUIElement {
         app.textFields["library-search"]
+    }
+
+    private func railFolder(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.collectionViews["folder-badges"].cells[name]
     }
 
     private func setSwitch(_ control: XCUIElement, enabled: Bool,

@@ -20,6 +20,7 @@ struct FolderBadgeList: UIViewRepresentable {
         layout.minimumLineSpacing = 14
         layout.minimumInteritemSpacing = 0
         let view = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        view.accessibilityIdentifier = "folder-badges"
         view.backgroundColor = .clear
         view.contentInsetAdjustmentBehavior = .never
         view.isScrollEnabled = false // The rail owns vertical scrolling.
