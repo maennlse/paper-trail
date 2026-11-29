@@ -105,7 +105,7 @@ Routine functional UI tests request reduced app animations through
 builds with a valid, isolated UUID `PAPERTRAIL_TEST_PROFILE`**. It disables UIKit
 and SwiftUI app animations and reduces motion in the app's SwiftUI controls;
 it does not disable XCTest synchronization or skip assertions. Native folder-drag
-coverage and README screenshot capture explicitly retain normal animations.
+coverage and readme screenshot capture explicitly retain normal animations.
 Physical-device builds and ordinary user launches are unaffected. CI logs include
 test timings so reductions in animation-idle waits can be measured, not assumed.
 
