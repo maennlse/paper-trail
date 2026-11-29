@@ -24,64 +24,7 @@ struct FolderRailOverlay: View {
                          selected: model.selectedFolder == nil) { model.select(nil) }
                         .accessibilityLabel("All Notes")
                     ForEach(model.folders, id: \.path) { folder in
-                        Menu {
-                            Button("Edit Folder…", systemImage: "pencil") { editFolder(folder) }
-                            Button("Move Up", systemImage: "arrow.up") {
-                                Task { await model.moveFolder(folder.path, by: -1) }
-                            }.disabled(model.folders.first?.path == folder.path)
-                            Button("Move Down", systemImage: "arrow.down") {
-                                Task { await model.moveFolder(folder.path, by: 1) }
-                            }.disabled(model.folders.last?.path == folder.path)
-                        } label: {
-                            tileLabel(badge: folder.badge,
-                                      color: Color(folderHex: folder.color),
-                                      selected: model.selectedFolder == folder.path)
-                        } primaryAction: {
-                            model.select(folder.path)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(folder.name)
-                        .accessibilityAddTraits(model.selectedFolder == folder.path ? [.isSelected] : [])
-                        .accessibilityAction(named: "Edit Folder") { editFolder(folder) }
-                        .accessibilityAction(named: "Move Up") {
-                            Task { await model.moveFolder(folder.path, by: -1) }
-                        }
-                        .accessibilityAction(named: "Move Down") {
-                            Task { await model.moveFolder(folder.path, by: 1) }
-                        }
-                        .onDrag {
-                            let drag = (path: folder.path, token: UUID())
-                            draggedFolder = drag
-                            let provider = NSItemProvider()
-                            // Export only an opaque token, and only within this
-                            // process. A folder path must never leave via a drag.
-                            provider.registerDataRepresentation(
-                                forTypeIdentifier: UTType.paperTrailFolderReorder.identifier,
-                                visibility: .ownProcess
-                            ) { completion in
-                                completion(Data(drag.token.uuidString.utf8), nil)
-                                return nil
-                            }
-                            return provider
-                        } preview: {
-                            FolderBadge(badge: folder.badge, color: Color(folderHex: folder.color))
-                        }
-                        .onDrop(of: [.paperTrailFolderReorder], isTargeted: Binding(
-                            get: { dropTarget == folder.path },
-                            set: { targeted in
-                                if targeted { dropTarget = folder.path }
-                                else if dropTarget == folder.path { dropTarget = nil }
-                            }
-                        )) { providers, location in
-                            drop(providers, onto: folder.path, after: location.y >= 24)
-                        }
-                        .overlay {
-                            if dropTarget == folder.path, draggedFolder?.path != folder.path {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Color.accentColor, lineWidth: 2)
-                                    .allowsHitTesting(false)
-                            }
-                        }
+                        folderTile(folder)
                     }
                     Button(action: newFolder) {
                         Image(systemName: "plus").font(.title2)
@@ -119,6 +62,77 @@ struct FolderRailOverlay: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { model.railOpen = false }
+    }
+
+    private func folderMenu(_ folder: FolderInfo) -> some View {
+        Menu {
+            Button("Edit Folder…", systemImage: "pencil") { editFolder(folder) }
+            Button("Move Up", systemImage: "arrow.up") {
+                Task { await model.moveFolder(folder.path, by: -1) }
+            }.disabled(model.folders.first?.path == folder.path)
+            Button("Move Down", systemImage: "arrow.down") {
+                Task { await model.moveFolder(folder.path, by: 1) }
+            }.disabled(model.folders.last?.path == folder.path)
+        } label: {
+            tileLabel(badge: folder.badge, color: Color(folderHex: folder.color),
+                      selected: model.selectedFolder == folder.path)
+        } primaryAction: {
+            model.select(folder.path)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(folder.name)
+        .accessibilityAddTraits(model.selectedFolder == folder.path ? [.isSelected] : [])
+        .accessibilityAction(named: "Edit Folder") { editFolder(folder) }
+        .accessibilityAction(named: "Move Up") {
+            Task { await model.moveFolder(folder.path, by: -1) }
+        }
+        .accessibilityAction(named: "Move Down") {
+            Task { await model.moveFolder(folder.path, by: 1) }
+        }
+    }
+
+    private func folderTile(_ folder: FolderInfo) -> some View {
+        folderMenu(folder)
+            .onDrag { dragProvider(for: folder.path) } preview: {
+                FolderBadge(badge: folder.badge, color: Color(folderHex: folder.color))
+            }
+            .onDrop(of: [UTType.paperTrailFolderReorder],
+                    isTargeted: dropTargetBinding(for: folder.path)) { providers, location in
+                drop(providers, onto: folder.path, after: location.y >= 24)
+            }
+            .overlay {
+                if dropTarget == folder.path, draggedFolder?.path != folder.path {
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+
+    private func dropTargetBinding(for path: String) -> Binding<Bool> {
+        Binding(
+            get: { dropTarget == path },
+            set: { targeted in
+                if targeted { dropTarget = path }
+                else if dropTarget == path { dropTarget = nil }
+            }
+        )
+    }
+
+    private func dragProvider(for path: String) -> NSItemProvider {
+        let drag = (path: path, token: UUID())
+        draggedFolder = drag
+        let provider = NSItemProvider()
+        // Export only an opaque token, and only within this process.
+        // A folder path must never leave via a drag.
+        provider.registerDataRepresentation(
+            forTypeIdentifier: UTType.paperTrailFolderReorder.identifier,
+            visibility: .ownProcess
+        ) { completion in
+            completion(Data(drag.token.uuidString.utf8), nil)
+            return nil
+        }
+        return provider
     }
 
     private func drop(_ providers: [NSItemProvider], onto target: String, after: Bool) -> Bool {
