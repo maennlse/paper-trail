@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
 import UIKit
+import OSLog
 
 /// UICollectionView coordinates native context-menu lifts and drag/drop on the
 /// same badge. Separate SwiftUI menu/drag recognizers compete for that gesture.
@@ -23,7 +24,11 @@ struct FolderBadgeList: UIViewRepresentable {
         view.accessibilityIdentifier = "folder-badges"
         view.backgroundColor = .clear
         view.contentInsetAdjustmentBehavior = .never
-        view.isScrollEnabled = false // The rail owns vertical scrolling.
+        // Content fits the fixed-height list, but UIKit still needs its scroll
+        // interaction enabled to coordinate native drag sessions.
+        view.isScrollEnabled = true
+        view.alwaysBounceVertical = false
+        view.showsVerticalScrollIndicator = false
         view.dragInteractionEnabled = true
         view.allowsMultipleSelection = false
         view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "folder")
@@ -51,6 +56,7 @@ struct FolderBadgeList: UIViewRepresentable {
         private var selected: String?
         private var committingDrop = false
         private let owner = UUID()
+        private let log = Logger(subsystem: "io.github.maennlse.paper-trail", category: "folder-drag")
 
         init(parent: FolderBadgeList) {
             self.parent = parent
@@ -137,6 +143,7 @@ struct FolderBadgeList: UIViewRepresentable {
         func collectionView(_ collectionView: UICollectionView,
                             itemsForBeginning session: UIDragSession,
                             at indexPath: IndexPath) -> [UIDragItem] {
+            log.notice("Native folder drag started")
             // Only an opaque token can be transferred. The source path stays
             // in the local drag session, scoped to this exact collection.
             let item = UIDragItem(itemProvider: NSItemProvider(object: UUID().uuidString as NSString))
@@ -146,6 +153,15 @@ struct FolderBadgeList: UIViewRepresentable {
 
         func collectionView(_ collectionView: UICollectionView,
                             dragSessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
+
+        func collectionView(_ collectionView: UICollectionView,
+                            dragSessionAllowsMoveOperation session: UIDragSession) -> Bool { true }
+
+        func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
+            guard session.localDragSession != nil, session.items.count == 1,
+                  let reference = session.items.first?.localObject as? DragReference else { return false }
+            return reference.owner == owner
+        }
 
         func collectionView(_ collectionView: UICollectionView,
                             dropSessionDidUpdate session: UIDropSession,
@@ -165,6 +181,7 @@ struct FolderBadgeList: UIViewRepresentable {
                   reference.owner == owner,
                   let source = folders.firstIndex(where: { $0.path == reference.path }),
                   !folders.isEmpty else { return }
+            log.notice("Native folder drop accepted")
             let destination = min(coordinator.destinationIndexPath?.item ?? folders.count - 1, folders.count - 1)
             let target = folders[destination].path
             let after = source < destination
@@ -183,6 +200,7 @@ struct FolderBadgeList: UIViewRepresentable {
         }
 
         func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+            log.notice("Native folder drag ended")
             refreshAfterSession(collectionView)
         }
 

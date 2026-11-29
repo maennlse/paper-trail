@@ -307,7 +307,12 @@ final class PaperTrailUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 10))
         // Repeated folder-menu presentation must not lose the sheet request
         // when the menu's native dismissal animation overlaps the rail.
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"),
+            object: app.buttons["folder-toggle"])
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
         app.buttons["folder-toggle"].tap()
+        XCTAssertTrue(railFolder("Writing", in: app).waitForExistence(timeout: 5))
         railFolder("Writing", in: app).press(forDuration: 1)
         app.buttons["Edit Folder…"].tap()
         XCTAssertTrue(app.navigationBars["Edit Folder"].waitForExistence(timeout: 10))

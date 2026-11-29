@@ -22,6 +22,7 @@ struct NoteListView: View {
     @State private var pendingRename: NoteInfo?
     @State private var pendingMove: NoteInfo?
     @State private var pendingFolderEdit: FolderInfo?
+    @State private var folderEditActive = false
     @State private var export: NoteExport?
     @State private var exporting = false
 
@@ -95,6 +96,7 @@ struct NoteListView: View {
                             .controlGlass(radius: 27, interactive: true)
                             .accessibilityLabel("Show folders")
                             .accessibilityIdentifier("folder-toggle")
+                            .disabled(folderEditActive)
                             LibrarySearchBar(text: $model.query)
                             Button { Task { await model.compose() } } label: {
                                 Image(systemName: "plus").font(.title2.weight(.medium))
@@ -149,7 +151,10 @@ struct NoteListView: View {
                     // dismisses. Removing it during menu dismissal can lose the
                     // presentation request on iOS 26.
                     sync: { showSync = true },
-                    editFolder: { folder in pendingFolderEdit = folder }
+                    editFolder: { folder in
+                        folderEditActive = true
+                        pendingFolderEdit = folder
+                    }
                 )
                 .transition(.move(edge: .leading))
                 .accessibilityIdentifier("folder-rail")
@@ -178,7 +183,10 @@ struct NoteListView: View {
         .sheet(isPresented: Binding(
             get: { pendingFolderEdit != nil },
             set: { if !$0 { pendingFolderEdit = nil } }
-        ), onDismiss: { model.railOpen = false }) {
+        ), onDismiss: {
+            model.railOpen = false
+            folderEditActive = false
+        }) {
             if let folder = pendingFolderEdit { NewFolderSheet(folder: folder) }
         }
         .sheet(isPresented: Binding(
