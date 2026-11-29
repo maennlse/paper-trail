@@ -132,9 +132,9 @@ test timings so reductions in animation-idle waits can be measured, not assumed.
   button or a rightward left-edge swipe; dismiss with a scrim tap or left swipe
   on the scrim. Folder badges expose a native right-click/long-press action menu.
 - Colored folder silhouettes, initials, and selection indicators follow GTK.
-   Use Move Up/Down in the right-click/long-press menu or accessibility actions
-   to reorder folders. All Notes stays fixed. A native collection view provides
-   scrolling, selection, and context menus, with badge drag-and-drop disabled.
+  Use Move Up/Down in the right-click/long-press menu or accessibility actions
+  to reorder folders. All Notes stays fixed. A native collection view provides
+  scrolling, selection, and context menus, with badge drag-and-drop disabled.
   The order is persisted locally without changing the default compose folder.
 - Registered folders in Preferences have separate glass pencil and disconnect
   buttons. Editing changes only the display name/color. Disconnecting requires
