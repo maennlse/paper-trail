@@ -70,7 +70,7 @@ impl Repository {
         let mut notes = vec![];
         for entry in fs::read_dir(folder)? {
             let path = entry?.path();
-            if path.is_file() {
+            if path.is_file() && !is_note_staging_file(&path) {
                 notes.push(self.summary(&path)?);
             }
         }
@@ -140,7 +140,9 @@ impl Repository {
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(_) => {
-                    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+                    let mut temp = tempfile::Builder::new()
+                        .prefix(".papertrail-tmp-")
+                        .tempfile_in(folder)?;
                     io::copy(&mut File::open(path)?, temp.as_file_mut())?;
                     let metadata = fs::metadata(path)?;
                     temp.as_file().set_permissions(metadata.permissions())?;
@@ -238,13 +240,37 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Missing parent directory"))?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".papertrail-tmp-")
+        .tempfile_in(parent)?;
     if let Ok(metadata) = fs::metadata(path) {
         temp.as_file().set_permissions(metadata.permissions())?;
     }
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|e| e.error)?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+/// Reserved staging names must never be imported as notes by a concurrent scan.
+pub fn is_note_staging_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(".papertrail-tmp-"))
+}
+
+/// Publish a complete, private file without ever replacing an existing path.
+pub fn atomic_create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing parent directory"))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".papertrail-tmp-")
+        .tempfile_in(parent)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path).map_err(|e| e.error)?;
     #[cfg(unix)]
     File::open(parent)?.sync_all()?;
     Ok(())

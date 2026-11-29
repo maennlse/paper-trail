@@ -49,6 +49,12 @@ fresh, non-overwriting output directories with SHA-256 checksums. Generated
 bindings/project/Info.plist and intermediate builds are ignored by Git; the
 project's source of truth is `ios/project.yml`.
 
+The displayed version comes from the processed app's `Info.plist`.
+`CFBundleShortVersionString` inherits `MARKETING_VERSION`, matching the Cargo
+workspace/release version; `CFBundleVersion` inherits `CURRENT_PROJECT_VERSION`
+and is shown separately in parentheses. Packaging checks both built device and
+simulator bundles against Cargo and rejects version drift before creating archives.
+
 The app's asset catalog includes an opaque 1024px icon rendered from the existing
 Paper Trail SVG logo on a light background. Xcode generates the required device
 sizes; iOS applies the corner mask. The committed PNG needs no image tools during
@@ -75,8 +81,10 @@ remain clear reading surfaces, without stacked blur or tinted text backgrounds.
 The library has a floating search capsule between circular folder and **+**
 controls. The editor uses **Done** and a **Note actions** menu, with a separate
 save/language accessory. Sheets use the system presentation and drag indicator.
-Tap a folder badge to select it, long-press it for actions, or drag the adjacent
-reorder grip to move it. Move Up/Down actions remain available to VoiceOver.
+Tap a folder badge to select it, long-press it for editing and Move Up/Down
+actions, or drag the badge onto another folder to reorder. The sidebar has no
+drag handles; reordering is also available to VoiceOver.
+Its add-folder and sync controls use native circular Liquid Glass buttons.
 
 Older iOS versions are not supported. Reduce Transparency and Increase Contrast
 replace custom glass with opaque, outlined surfaces.
@@ -107,11 +115,20 @@ Physical-device appearance, landscape, large text, and VoiceOver need manual rev
   the note overview and sidebar reuse the same badge and shared initials.
 - The 76pt rail overlays a dimmed list without reflow. Open it with the sidebar
   button or a rightward left-edge swipe; dismiss with a scrim tap or left swipe
-  on the scrim. Folder gestures are reserved for native drag and drop.
+  on the scrim. Folder badges support native drag and drop as well as the
+  long-press action menu.
 - Colored folder silhouettes, initials, and selection indicators follow GTK.
-  Drag folders above/below another folder to reorder them. All Notes stays fixed;
-  Move Up/Down context-menu and accessibility actions offer the same ordering.
+  Drag a badge onto the upper/lower half of another badge to place it before/after
+  that folder, or use Move Up/Down in the long-press menu or accessibility actions.
+  All Notes stays fixed. Drag payloads contain process-local opaque tokens, not
+  directory paths.
   The order is persisted locally without changing the default compose folder.
+- Registered folders in Preferences have separate glass pencil and disconnect
+  buttons. Editing changes only the display name/color. Disconnecting requires
+  confirmation, removes the bookmark on this device and pauses its folder sync;
+  it never deletes local files or remote notes.
+- Background sync does not display progress text above the note list. The sidebar
+  sync icon animates during work; failures remain visible with recovery actions.
 - Notes autosave after a short debounce. Failed/conflicting writes retain the
   editor state and offer **Save a Copy** without overwriting the external edit.
 - Swipe right on a note to pin/unpin, or left to rename/delete. Full swipes activate

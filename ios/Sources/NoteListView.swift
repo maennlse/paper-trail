@@ -3,7 +3,8 @@ import SwiftUI
 
 extension Color {
     init(folderHex: String) {
-        let value = UInt64(folderHex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0x2563c9
+        let value = UInt64(folderHex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16)
+            ?? UInt64(folderColorPresets()[0].hex.dropFirst(), radix: 16)!
         self.init(.sRGB, red: Double((value >> 16) & 255) / 255,
                   green: Double((value >> 8) & 255) / 255,
                   blue: Double(value & 255) / 255, opacity: 1)
@@ -27,8 +28,9 @@ struct NoteListView: View {
         ZStack(alignment: .leading) {
             NavigationStack {
                 VStack(spacing: 0) {
-                    if model.syncing || model.syncFeedback.failure != nil {
-                        SyncFeedbackView(settings: { showSync = true }, showLastSync: false)
+                    if model.syncFeedback.failure != nil {
+                        SyncFeedbackView(settings: { showSync = true }, showLastSync: false,
+                                         showProgress: false)
                             .padding(.horizontal, 16).padding(.bottom, 8)
                     }
                     if let warning = model.storageWarning ?? model.snapshot?.unavailableFolders.first {

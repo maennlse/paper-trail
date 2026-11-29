@@ -7,11 +7,14 @@ import argparse
 import hashlib
 import os
 import platform
+import plistlib
 import shlex
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 TARGETS = {
     "iphoneos": "aarch64-apple-ios",
@@ -169,6 +172,30 @@ def package_artifacts(root: Path, output: Path) -> Path:
                 "Refusing to package a previously signed app; "
                 "use a clean DerivedData directory"
             )
+    # Validate processed bundle metadata, not just the Xcode build settings:
+    # XcodeGen's default Info.plist version can otherwise remain at 1.0.
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    version = manifest["workspace"]["package"]["version"]
+    builds: set[str] = set()
+    for sdk in TARGETS:
+        app = products / f"Release-{sdk}/PaperTrail.app"
+        try:
+            with (app / "Info.plist").open("rb") as source:
+                info = plistlib.load(source)
+        except (OSError, ValueError, plistlib.InvalidFileException, ExpatError) as error:
+            raise ValueError(f"Cannot read built app version in {app}: {error}") from error
+        actual = info.get("CFBundleShortVersionString") if isinstance(info, dict) else None
+        if actual != version:
+            raise ValueError(
+                f"Built app version mismatch in {app}: found {actual!r}; "
+                f"CFBundleShortVersionString must match release version {version}"
+            )
+        build_number = info.get("CFBundleVersion")
+        if not isinstance(build_number, str) or not build_number.strip():
+            raise ValueError(f"Missing built app build number in {app}")
+        builds.add(build_number)
+    if len(builds) != 1:
+        raise ValueError("Device and simulator app build numbers do not match")
     output.mkdir(parents=True, exist_ok=True)
     destination = Path(tempfile.mkdtemp(prefix="ios-unsigned-", dir=output))
     with tempfile.TemporaryDirectory(prefix="papertrail-ios-") as temporary:

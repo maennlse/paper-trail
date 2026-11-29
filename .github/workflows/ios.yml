@@ -99,7 +99,9 @@ jobs:
           if [ "$FULL_TESTS" != true ]; then
             TESTS+=("-only-testing:PaperTrailStateTests")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testMoveNoteAndEditFolderPersist")
-            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFolderDragOrderPersists")
+            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFolderMenuOrderPersistsWithoutDragHandles")
+            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFolderBadgeDragOrderPersistsWithoutHandles")
+            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testRegisteredFolderActionsAreIndependentAndDisconnectRequiresConfirmation")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testRailAndPlainTextRoundTrip")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFindAndPrepareNativeShareWithoutChangingNote")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testBottomSearchAndPlusCompose")

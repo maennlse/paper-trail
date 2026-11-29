@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
+import UniformTypeIdentifiers
+
+private extension UTType {
+    static let paperTrailFolderReorder = UTType(
+        exportedAs: "io.github.maennlse.paper-trail.folder-reorder",
+        conformingTo: .data
+    )
+}
 
 struct FolderRailOverlay: View {
     @EnvironmentObject private var model: LibraryModel
     let newFolder: () -> Void
     let sync: () -> Void
     let editFolder: (FolderInfo) -> Void
-    @State private var folderFrames: [String: CGRect] = [:]
-    @State private var draggingFolder: String?
-    @State private var dragLocation: CGPoint = .zero
-
-    private var dropTarget: String? {
-        folderFrames.first { $0.key != draggingFolder && $0.value.contains(dragLocation) }?.key
-    }
-
+    @State private var draggedFolder: (path: String, token: UUID)?
+    @State private var dropTarget: String?
     var body: some View {
         VStack(spacing: 14) {
             ScrollView(showsIndicators: false) {
@@ -22,70 +24,59 @@ struct FolderRailOverlay: View {
                          selected: model.selectedFolder == nil) { model.select(nil) }
                         .accessibilityLabel("All Notes")
                     ForEach(model.folders, id: \.path) { folder in
-                        HStack(spacing: 0) {
-                            // Keep menu and drag recognizers on separate controls:
-                            // neither may consume the other's long press.
-                            Menu {
-                                Button("Edit Folder…", systemImage: "pencil") { editFolder(folder) }
-                                Button("Move Up", systemImage: "arrow.up") {
-                                    Task { await model.moveFolder(folder.path, by: -1) }
-                                }.disabled(model.folders.first?.path == folder.path)
-                                Button("Move Down", systemImage: "arrow.down") {
-                                    Task { await model.moveFolder(folder.path, by: 1) }
-                                }.disabled(model.folders.last?.path == folder.path)
-                            } label: {
-                                tileLabel(badge: folder.badge,
-                                          color: Color(folderHex: folder.color),
-                                          selected: model.selectedFolder == folder.path)
-                            } primaryAction: {
-                                model.select(folder.path)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(folder.name)
-                            .accessibilityAddTraits(model.selectedFolder == folder.path ? [.isSelected] : [])
-                            .accessibilityAction(named: "Edit Folder") { editFolder(folder) }
-                            .accessibilityAction(named: "Move Up") {
+                        Menu {
+                            Button("Edit Folder…", systemImage: "pencil") { editFolder(folder) }
+                            Button("Move Up", systemImage: "arrow.up") {
                                 Task { await model.moveFolder(folder.path, by: -1) }
-                            }
-                            .accessibilityAction(named: "Move Down") {
+                            }.disabled(model.folders.first?.path == folder.path)
+                            Button("Move Down", systemImage: "arrow.down") {
                                 Task { await model.moveFolder(folder.path, by: 1) }
-                            }
-                            Image(systemName: "line.3.horizontal")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 20, height: 48)
-                                .contentShape(Rectangle())
-                                .highPriorityGesture(
-                                    DragGesture(minimumDistance: 4, coordinateSpace: .named("folder-rail"))
-                                        .onChanged { value in
-                                            draggingFolder = folder.path
-                                            dragLocation = value.location
-                                        }
-                                        .onEnded { value in
-                                            defer { draggingFolder = nil }
-                                            guard let target = folderFrames.first(where: {
-                                                $0.key != folder.path && $0.value.contains(value.location)
-                                            }) else { return }
-                                            let after = value.location.y >= target.value.midY
-                                            Task {
-                                                await model.reorderFolder(folder.path, relativeTo: target.key,
-                                                                          after: after)
-                                            }
-                                        }
-                                )
-                                .accessibilityLabel("Reorder \(folder.name)")
-                                .accessibilityIdentifier("folder-drag-\(folder.name)")
+                            }.disabled(model.folders.last?.path == folder.path)
+                        } label: {
+                            tileLabel(badge: folder.badge,
+                                      color: Color(folderHex: folder.color),
+                                      selected: model.selectedFolder == folder.path)
+                        } primaryAction: {
+                            model.select(folder.path)
                         }
-                        .onGeometryChange(for: CGRect.self) { proxy in
-                            proxy.frame(in: .named("folder-rail"))
-                        } action: { frame in
-                            if folderFrames[folder.path] != frame {
-                                folderFrames[folder.path] = frame
-                            }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(folder.name)
+                        .accessibilityAddTraits(model.selectedFolder == folder.path ? [.isSelected] : [])
+                        .accessibilityAction(named: "Edit Folder") { editFolder(folder) }
+                        .accessibilityAction(named: "Move Up") {
+                            Task { await model.moveFolder(folder.path, by: -1) }
                         }
-                        .opacity(draggingFolder == folder.path ? 0.5 : 1)
+                        .accessibilityAction(named: "Move Down") {
+                            Task { await model.moveFolder(folder.path, by: 1) }
+                        }
+                        .onDrag {
+                            let drag = (path: folder.path, token: UUID())
+                            draggedFolder = drag
+                            let provider = NSItemProvider()
+                            // Export only an opaque token, and only within this
+                            // process. A folder path must never leave via a drag.
+                            provider.registerDataRepresentation(
+                                forTypeIdentifier: UTType.paperTrailFolderReorder.identifier,
+                                visibility: .ownProcess
+                            ) { completion in
+                                completion(Data(drag.token.uuidString.utf8), nil)
+                                return nil
+                            }
+                            return provider
+                        } preview: {
+                            FolderBadge(badge: folder.badge, color: Color(folderHex: folder.color))
+                        }
+                        .onDrop(of: [.paperTrailFolderReorder], isTargeted: Binding(
+                            get: { dropTarget == folder.path },
+                            set: { targeted in
+                                if targeted { dropTarget = folder.path }
+                                else if dropTarget == folder.path { dropTarget = nil }
+                            }
+                        )) { providers, location in
+                            drop(providers, onto: folder.path, after: location.y >= 24)
+                        }
                         .overlay {
-                            if draggingFolder != nil && dropTarget == folder.path {
+                            if dropTarget == folder.path, draggedFolder?.path != folder.path {
                                 RoundedRectangle(cornerRadius: 10)
                                     .stroke(Color.accentColor, lineWidth: 2)
                                     .allowsHitTesting(false)
@@ -94,9 +85,11 @@ struct FolderRailOverlay: View {
                     }
                     Button(action: newFolder) {
                         Image(systemName: "plus").font(.title2)
-                            .frame(width: 48, height: 48)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                            .frame(width: 24, height: 24)
                     }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .controlSize(.large)
                     .accessibilityLabel("New folder")
                 }
                 .padding(.vertical, 8)
@@ -111,30 +104,38 @@ struct FolderRailOverlay: View {
             } label: {
                 SyncReloadIcon(active: model.syncing)
                     .font(.title3)
-                    .frame(width: 48, height: 44)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 12))
+                    .frame(width: 24, height: 24)
             }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
             .accessibilityLabel("Sync")
             .accessibilityValue(model.busy ? "Operation running" : model.unlocked ? "Ready" : "Setup or unlock required")
         }
         .padding(.top, 8).padding(.bottom, 8)
         .frame(width: 76)
-        .coordinateSpace(name: "folder-rail")
-        .overlay(alignment: .topLeading) {
-            if let path = draggingFolder,
-               let folder = model.folders.first(where: { $0.path == path }) {
-                FolderBadge(badge: folder.badge, color: Color(folderHex: folder.color))
-                    .position(dragLocation)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
         .controlGlass(radius: 28)
         .padding(.leading, 8).padding(.vertical, 8)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { model.railOpen = false }
+    }
+
+    private func drop(_ providers: [NSItemProvider], onto target: String, after: Bool) -> Bool {
+        guard let drag = draggedFolder, drag.path != target,
+              let provider = providers.first(where: {
+                  $0.hasItemConformingToTypeIdentifier(UTType.paperTrailFolderReorder.identifier)
+              }) else { return false }
+        provider.loadDataRepresentation(forTypeIdentifier: UTType.paperTrailFolderReorder.identifier) { data, error in
+            guard error == nil, data == Data(drag.token.uuidString.utf8) else { return }
+            Task { @MainActor in
+                guard draggedFolder?.token == drag.token else { return }
+                draggedFolder = nil
+                dropTarget = nil
+                await model.reorderFolder(drag.path, relativeTo: target, after: after)
+            }
+        }
+        return true
     }
 
     private func tile(badge: String, color: Color,
@@ -179,26 +180,13 @@ private struct SyncReloadIcon: View {
 
 struct NewFolderSheet: View {
     var folder: FolderInfo? = nil
-    private struct ColorChoice: Identifiable {
-        let name: String
-        let hex: String
-        var id: String { hex }
-    }
-
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
-    @State private var color = "#2563c9"
+    @State private var color = folderColorPresets()[0].hex
     @State private var detent: PresentationDetent = .large
     @State private var saving = false
-    private let colors = [
-        ColorChoice(name: "Blue", hex: "#2563c9"),
-        ColorChoice(name: "Sage", hex: "#779b82"),
-        ColorChoice(name: "Amber", hex: "#d49b16"),
-        ColorChoice(name: "Coral", hex: "#cd795e"),
-        ColorChoice(name: "Violet", hex: "#6f5bd6"),
-        ColorChoice(name: "Teal", hex: "#148085"),
-    ]
+    private let colors = folderColorPresets()
 
     var body: some View {
         NavigationStack {
@@ -215,7 +203,7 @@ struct NewFolderSheet: View {
                             Circle().fill(Color(folderHex: color)).frame(width: 24, height: 24)
                         }
                     }
-                    ForEach(colors) { choice in
+                    ForEach(colors, id: \.token) { choice in
                         Button { color = choice.hex } label: {
                             HStack(spacing: 12) {
                                 // Shapes retain their fill, unlike tinted SF Symbols

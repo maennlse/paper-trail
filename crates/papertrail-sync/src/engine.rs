@@ -22,6 +22,32 @@ pub struct Tracked {
     pub head: Option<String>,
     pub baseline: Option<NoteData>,
     pub deleted: bool,
+    /// Physical basename last observed, which can differ from the synced name.
+    #[serde(default)]
+    pub local_filename: Option<String>,
+    /// Last settings observation, not necessarily the downloaded metadata.
+    #[serde(default)]
+    pub observed_metadata: Option<NoteMetadata>,
+}
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NoteMetadata {
+    pub pinned: bool,
+    pub language: Option<String>,
+}
+impl NoteMetadata {
+    fn read(settings: &Settings, path: &Path) -> Self {
+        Self {
+            pinned: settings.pinned_notes.contains(&path.to_owned()),
+            language: settings.note_language_overrides.get(path).cloned(),
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PendingConflict {
+    pub operation: String,
+    pub id: String,
+    pub tracked: Tracked,
+    pub revision: Revision,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Applying {
@@ -73,6 +99,10 @@ pub struct State {
     pub remote_folders: BTreeMap<String, String>,
     #[serde(default)]
     pub bootstrap_pending: bool,
+    #[serde(default)]
+    pub conflict_copies: BTreeMap<String, String>,
+    #[serde(default)]
+    pub pending_conflict: Option<PendingConflict>,
 }
 // This local journal contains plaintext baselines to detect offline changes. It is
 // private local state, never sent to the server or included in encrypted exports.
@@ -82,6 +112,7 @@ pub struct Engine {
     _lock: fs::File,
     pub local: crate::local::LocalAccess,
     pub local_changed: bool,
+    metadata: BTreeMap<PathBuf, NoteMetadata>,
 }
 pub trait Remote {
     fn check_cancelled(&self) -> io::Result<()> {
@@ -141,12 +172,12 @@ impl Engine {
                     "Invalid sync journal; do not reset it without saving local notes/checkpoints",
                 )
             })?;
-            if !matches!(s.version, 1..=3) {
+            if !matches!(s.version, 1..=4) {
                 return Err(error("Unsupported sync journal version"));
             }
-            // V2 can advance a cursor with durable deferred editor revisions.
-            // Old binaries must reject it rather than ignore/drop that queue.
-            s.version = 3;
+            // V4 journals conflict publication and local projection observations.
+            // Old binaries must reject it rather than ignore pending side effects.
+            s.version = 4;
             if s.cursor == 0
                 && s.notes.is_empty()
                 && s.applying.is_none()
@@ -158,7 +189,7 @@ impl Engine {
             s
         } else {
             State {
-                version: 3,
+                version: 4,
                 bootstrap_pending: true,
                 ..State::default()
             }
@@ -169,6 +200,7 @@ impl Engine {
             _lock: lock,
             local: crate::local::LocalAccess::default(),
             local_changed: false,
+            metadata: BTreeMap::new(),
         })
     }
     pub fn save(&self) -> io::Result<()> {
@@ -218,6 +250,12 @@ impl Engine {
         settings: &Settings,
         protected: &[PathBuf],
     ) -> io::Result<String> {
+        self.metadata = settings
+            .pinned_notes
+            .iter()
+            .chain(settings.note_language_overrides.keys())
+            .map(|path| (path.clone(), NoteMetadata::read(settings, path)))
+            .collect();
         remote.check_cancelled()?;
         // Engine owns the cross-process journal lock throughout this operation.
         // Check the remembered high-water mark before making any remote writes.
@@ -276,6 +314,7 @@ impl Engine {
                 .map_err(|_| error("Local note access unavailable"))?;
             self.relocate_pending()?;
             self.check_config(config)?;
+            self.recover_conflict(config)?;
             let protected: Vec<_> = protected
                 .iter()
                 .chain(&activity.protected)
@@ -326,6 +365,11 @@ impl Engine {
                 self.state.outgoing.remove(index);
                 self.save()?;
             } else {
+                if r.parent.is_none() {
+                    return Err(error(
+                        "Server rejected a new note identity; sync stopped without creating more conflict copies",
+                    ));
+                }
                 // Preserve the encrypted pending payload under a new identity. The
                 // original note then takes the server version on the pull below.
                 if let Some(mut data) = r.open(key, self.account()?).map_err(error)? {
@@ -334,31 +378,7 @@ impl Engine {
                         .lock()
                         .map_err(|_| error("Local note access unavailable"))?;
                     self.relocate_pending()?;
-                    let id = opaque_id();
-                    let mut data = data;
-                    data.filename = conflict_name(&data.filename, &id);
-                    let path = self.destination(config, &data, &id)?;
-                    self.write_new(&path, &data.body)?;
-                    self.local_changed = true;
-                    let copy = Revision::seal(
-                        key,
-                        self.account()?,
-                        &self.state.vault_id,
-                        &id,
-                        None,
-                        Some(&data),
-                    )
-                    .map_err(error)?;
-                    self.state.notes.insert(
-                        id.clone(),
-                        Tracked {
-                            path,
-                            head: None,
-                            baseline: Some(data),
-                            deleted: false,
-                        },
-                    );
-                    self.state.outgoing.push(copy);
+                    self.preserve_conflict(&r.id, "upload", &data, config, key)?;
                 }
                 self.state.outgoing.remove(index);
                 conflicts += 1;
@@ -459,6 +479,11 @@ impl Engine {
                             } else {
                                 entry.new.join(suffix)
                             };
+                        }
+                    }
+                    if let Some(pending) = &mut self.state.pending_conflict {
+                        if let Ok(suffix) = pending.tracked.path.strip_prefix(&entry.old) {
+                            pending.tracked.path = entry.new.join(suffix);
                         }
                     }
                 }
@@ -586,6 +611,9 @@ impl Engine {
                     continue;
                 }
                 let path = entry.path();
+                if papertrail_storage::is_note_staging_file(&path) {
+                    continue;
+                }
                 present.insert(path.clone());
                 let id = self
                     .state
@@ -598,13 +626,19 @@ impl Engine {
                     continue;
                 }
                 let note = Repository.load(&path)?;
+                let previous = self.state.notes.get(&id);
+                let physical_filename =
+                    basename(&path).ok_or_else(|| error("Sync requires UTF-8 filenames"))?;
+                let metadata = NoteMetadata::read(settings, &path);
+                let observed_metadata = previous.and_then(|t| t.observed_metadata.as_ref());
+                let baseline = previous.and_then(|t| t.baseline.as_ref());
                 let data = NoteData {
                     version: FOLDER_FORMAT,
-                    filename: path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .ok_or_else(|| error("Sync requires UTF-8 filenames"))?
-                        .into(),
+                    filename: previous
+                        .filter(|t| t.local_filename.as_ref() == Some(&physical_filename))
+                        .and(baseline)
+                        .map(|old| old.filename.clone())
+                        .unwrap_or_else(|| physical_filename.clone()),
                     folder: self
                         .state
                         .catalog
@@ -620,10 +654,19 @@ impl Engine {
                         .unwrap_or_default()
                         .as_millis()
                         .min(i64::MAX as u128) as i64,
-                    pinned: settings.pinned_notes.contains(&path),
-                    language: settings.note_language_overrides.get(&path).cloned(),
+                    pinned: baseline
+                        .filter(|_| {
+                            observed_metadata.is_some_and(|old| old.pinned == metadata.pinned)
+                        })
+                        .map_or(metadata.pinned, |old| old.pinned),
+                    language: if observed_metadata
+                        .is_some_and(|old| old.language == metadata.language)
+                    {
+                        baseline.and_then(|old| old.language.clone())
+                    } else {
+                        metadata.language.clone()
+                    },
                 };
-                let previous = self.state.notes.get(&id);
                 if self
                     .state
                     .deferred
@@ -637,6 +680,9 @@ impl Engine {
                     .and_then(|t| t.baseline.as_ref())
                     .is_some_and(|old| equal_note(old, &data));
                 if unchanged {
+                    let tracked = self.state.notes.get_mut(&id).unwrap();
+                    tracked.local_filename = Some(physical_filename);
+                    tracked.observed_metadata = Some(metadata);
                     continue;
                 }
                 let parent = previous.and_then(|t| t.head.clone());
@@ -656,6 +702,8 @@ impl Engine {
                         head: r.parent.clone(),
                         baseline: Some(data),
                         deleted: false,
+                        local_filename: Some(physical_filename),
+                        observed_metadata: Some(metadata),
                     },
                 );
                 self.state.outgoing.push(r);
@@ -709,6 +757,9 @@ impl Engine {
             .ok_or_else(|| error("Map this remote folder before downloading notes"))?
             .path;
         let path = folder.join(&data.filename);
+        if self.state.notes.get(id).is_some_and(|t| t.path == path) {
+            return Ok(path);
+        }
         if !path.exists() && !self.state.notes.values().any(|n| n.path == path) {
             return Ok(path);
         }
@@ -735,20 +786,104 @@ impl Engine {
         ))
     }
     pub(crate) fn write_new(&self, path: &Path, text: &str) -> io::Result<()> {
-        use std::io::Write;
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        papertrail_storage::atomic_create(path, text.as_bytes())
+    }
+    fn preserve_conflict(
+        &mut self,
+        source: &str,
+        reason: &str,
+        data: &NoteData,
+        c: &Config,
+        key: &Secret,
+    ) -> io::Result<()> {
+        // Include content so a genuinely new racing edit is preserved separately,
+        // while retries of the same operation reuse its original random identity.
+        let operation = format!(
+            "{source}:{reason}:{}",
+            digest(&serde_json::to_vec(data).map_err(error)?)
+        );
+        self.recover_conflict(c)?;
+        if self.state.conflict_copies.contains_key(&operation) {
+            return Ok(());
         }
-        let mut file = options.open(path)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        #[cfg(unix)]
-        fs::File::open(path.parent().ok_or_else(|| error("Missing note parent"))?)?.sync_all()?;
-        Ok(())
+        if self.state.pending_conflict.is_some() {
+            return Err(error(
+                "Re-enable the pending conflict's folder before creating another conflict copy",
+            ));
+        }
+        let id = opaque_id();
+        let mut data = data.clone();
+        data.filename = conflict_name(&data.filename, &id);
+        let path = self.destination(c, &data, &id)?;
+        let revision = Revision::seal(
+            key,
+            self.account()?,
+            &self.state.vault_id,
+            &id,
+            None,
+            Some(&data),
+        )
+        .map_err(error)?;
+        self.state.pending_conflict = Some(PendingConflict {
+            operation,
+            id,
+            tracked: Tracked {
+                local_filename: basename(&path),
+                observed_metadata: Some(self.metadata.get(&path).cloned().unwrap_or_default()),
+                path,
+                head: None,
+                baseline: Some(data),
+                deleted: false,
+            },
+            revision,
+        });
+        // Persist identity, payload and destination BEFORE any filesystem effect.
+        self.save()?;
+        self.recover_conflict(c)
+    }
+    fn recover_conflict(&mut self, c: &Config) -> io::Result<()> {
+        let Some(pending) = self.state.pending_conflict.clone() else {
+            return Ok(());
+        };
+        let data = pending.tracked.baseline.as_ref().unwrap();
+        let folder = data
+            .folder_id
+            .as_ref()
+            .ok_or_else(|| error("Conflict recovery is missing its folder identity"))?;
+        if !self.folder_enabled(folder, c) {
+            // Pausing one collection must not block unrelated uploads.
+            return Ok(());
+        }
+        if !self
+            .state
+            .bindings
+            .get(folder)
+            .is_some_and(|binding| pending.tracked.path.parent() == Some(binding.path.as_path()))
+        {
+            return Err(error(
+                "Restore the conflict's folder mapping to finish sync recovery",
+            ));
+        }
+        let path = &pending.tracked.path;
+        if path.exists() {
+            if !fs::symlink_metadata(path)?.file_type().is_file()
+                || fs::read(path)? != data.body.as_bytes()
+            {
+                return Err(error(
+                    "Conflict recovery found a changed file; no files overwritten",
+                ));
+            }
+        } else {
+            self.write_new(path, &data.body)?;
+        }
+        self.state.notes.insert(pending.id.clone(), pending.tracked);
+        self.state.outgoing.push(pending.revision);
+        self.state
+            .conflict_copies
+            .insert(pending.operation, pending.id);
+        self.state.pending_conflict = None;
+        self.local_changed = true;
+        self.save()
     }
     fn apply(
         &mut self,
@@ -943,30 +1078,7 @@ impl Engine {
                 && self.note_enabled(&r.note_id, c)
             {
                 if let Some(data) = &data {
-                    let mut copy = data.clone();
-                    let id = opaque_id();
-                    copy.filename = conflict_name(&copy.filename, &id);
-                    let path = self.destination(c, &copy, &id)?;
-                    self.write_new(&path, &copy.body)?;
-                    let revision = Revision::seal(
-                        key,
-                        self.account()?,
-                        &self.state.vault_id,
-                        &id,
-                        None,
-                        Some(&copy),
-                    )
-                    .map_err(error)?;
-                    self.state.notes.insert(
-                        id,
-                        Tracked {
-                            path,
-                            head: None,
-                            baseline: Some(copy),
-                            deleted: false,
-                        },
-                    );
-                    self.state.outgoing.push(revision);
+                    self.preserve_conflict(&r.id, "delete", data, c, key)?;
                     let deletion = Revision::seal(
                         key,
                         self.account()?,
@@ -1007,29 +1119,7 @@ impl Engine {
                         .clone()
                         .ok_or_else(|| error("Missing local comparison baseline"))?;
                     copy.body = current.body.clone().unwrap_or_default();
-                    let id = opaque_id();
-                    copy.filename = conflict_name(&copy.filename, &id);
-                    let path = self.destination(c, &copy, &id)?;
-                    self.write_new(&path, &copy.body)?;
-                    let revision = Revision::seal(
-                        key,
-                        self.account()?,
-                        &self.state.vault_id,
-                        &id,
-                        None,
-                        Some(&copy),
-                    )
-                    .map_err(error)?;
-                    self.state.notes.insert(
-                        id,
-                        Tracked {
-                            path,
-                            head: None,
-                            baseline: Some(copy),
-                            deleted: false,
-                        },
-                    );
-                    self.state.outgoing.push(revision);
+                    self.preserve_conflict(&r.id, "edit", &copy, c, key)?;
                     self.state
                         .notes
                         .get_mut(&r.note_id)
@@ -1123,6 +1213,10 @@ impl Engine {
                 self.state.notes.insert(
                     r.note_id.clone(),
                     Tracked {
+                        local_filename: basename(&path),
+                        observed_metadata: Some(
+                            self.metadata.get(&path).cloned().unwrap_or_default(),
+                        ),
                         path,
                         head: Some(r.id.clone()),
                         baseline: Some(data),
@@ -1174,6 +1268,9 @@ fn equal_note(a: &NoteData, b: &NoteData) -> bool {
         && a.pinned == b.pinned
         && a.language == b.language
 }
+fn basename(path: &Path) -> Option<String> {
+    path.file_name()?.to_str().map(str::to_owned)
+}
 fn safe_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() < 240
@@ -1195,5 +1292,7 @@ fn conflict_name(name: &str, id: &str) -> String {
     format!("{stem} (conflict {}).txt", &id[..8])
 }
 
+#[cfg(test)]
+mod regression_tests;
 #[cfg(test)]
 mod tests;

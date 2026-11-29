@@ -166,6 +166,16 @@ impl Engine {
         self.state
             .folder_conflicts
             .retain(|id| !deleted.contains(id));
+        if self.state.pending_conflict.as_ref().is_some_and(|pending| {
+            pending
+                .tracked
+                .baseline
+                .as_ref()
+                .and_then(|data| data.folder_id.as_ref())
+                .is_some_and(|id| deleted.contains(id))
+        }) {
+            self.state.pending_conflict = None;
+        }
         if self.state.applying.as_ref().is_some_and(|pending| {
             self.state.bindings.iter().any(|(id, b)| {
                 deleted.contains(id) && pending.path.parent() == Some(b.path.as_path())
@@ -579,9 +589,21 @@ impl Engine {
                     data.name = name;
                 }
             }
-            if current_color != binding.observed_color.as_ref() {
+            // A remote color applied to settings since the last observation is
+            // not a local edit, including equivalent preset/hex representations.
+            if current_color != binding.observed_color.as_ref()
+                && old.is_none_or(|old| {
+                    papertrail_core::colors::hex(&color(settings, &binding.path))
+                        != papertrail_core::colors::hex(&old.color)
+                })
+            {
                 let new = color(settings, &binding.path);
-                if old.is_some_and(|old| old.color != data.color && new != data.color) {
+                if old.is_some_and(|old| {
+                    papertrail_core::colors::hex(&old.color)
+                        != papertrail_core::colors::hex(&data.color)
+                        && papertrail_core::colors::hex(&new)
+                            != papertrail_core::colors::hex(&data.color)
+                }) {
                     self.state.folder_conflicts.insert(id.clone());
                 } else {
                     data.color = new;

@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import plistlib
 import struct
 import tempfile
 import unittest
@@ -17,6 +18,12 @@ import build_ios
 
 class IOSBuildTests(unittest.TestCase):
     """Exercise build plans without invoking Cargo or Apple tooling."""
+
+    def test_app_plist_uses_release_version_and_build_settings(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        project = (root / "ios/project.yml").read_text(encoding="utf-8")
+        self.assertIn('CFBundleShortVersionString: "$(MARKETING_VERSION)"', project)
+        self.assertIn('CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"', project)
 
     def test_ios26_minimum_preserves_accessibility_surfaces(self) -> None:
         """Liquid Glass is native-only; accessibility must not depend on OS fallbacks."""
@@ -148,10 +155,22 @@ class IOSBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             products = root / "ios/build/DerivedData/Build/Products"
+            (root / "Cargo.toml").write_text(
+                '[workspace.package]\nversion = "9.8.7"\n', encoding="utf-8"
+            )
             for sdk in build_ios.TARGETS:
                 app = products / f"Release-{sdk}/PaperTrail.app"
                 app.mkdir(parents=True)
                 (app / "PaperTrail").write_bytes(b"executable")
+                (app / "Info.plist").write_bytes(
+                    plistlib.dumps(
+                        {
+                            "CFBundleShortVersionString": "9.8.7",
+                            "CFBundleVersion": "42",
+                        },
+                        fmt=plistlib.FMT_BINARY,
+                    )
+                )
             output = root / "dist"
             output.mkdir()
             previous = output / "previous.ipa"
@@ -176,6 +195,78 @@ class IOSBuildTests(unittest.TestCase):
             self.assertEqual(
                 ipa.with_name(f"{ipa.name}.sha256").read_text(),
                 f"{digest}  {ipa.name}\n",
+            )
+
+    def test_packaging_rejects_wrong_or_unexpanded_release_version(self) -> None:
+        """Both app variants must match Cargo before any archive is produced."""
+        for sdk in build_ios.TARGETS:
+            for wrong in ("1.0", "$(MARKETING_VERSION)", None):
+                with (
+                    self.subTest(sdk=sdk, wrong=wrong),
+                    tempfile.TemporaryDirectory() as directory,
+                ):
+                    root = Path(directory)
+                    self.write_versioned_apps(root)
+                    app = (
+                        root / "ios/build/DerivedData/Build/Products"
+                        / f"Release-{sdk}/PaperTrail.app"
+                    )
+                    info = {"CFBundleVersion": "1"}
+                    if wrong is not None:
+                        info["CFBundleShortVersionString"] = wrong
+                    (app / "Info.plist").write_bytes(plistlib.dumps(info))
+                    with (
+                        patch("build_ios.subprocess.run") as run,
+                        self.assertRaisesRegex(ValueError, "version mismatch"),
+                    ):
+                        build_ios.package_artifacts(root, root / "dist")
+                    run.assert_not_called()
+                    self.assertFalse((root / "dist").exists())
+
+    def test_packaging_rejects_missing_plist_and_inconsistent_build_numbers(self) -> None:
+        for failure in ("missing plist", "missing build", "different build"):
+            with (
+                self.subTest(failure=failure),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                self.write_versioned_apps(root)
+                app = (
+                    root / "ios/build/DerivedData/Build/Products"
+                    / "Release-iphonesimulator/PaperTrail.app"
+                )
+                plist = app / "Info.plist"
+                if failure == "missing plist":
+                    plist.unlink()
+                else:
+                    info = {"CFBundleShortVersionString": "9.8.7"}
+                    if failure == "different build":
+                        info["CFBundleVersion"] = "2"
+                    plist.write_bytes(plistlib.dumps(info))
+                with (
+                    patch("build_ios.subprocess.run") as run,
+                    self.assertRaises(ValueError),
+                ):
+                    build_ios.package_artifacts(root, root / "dist")
+                run.assert_not_called()
+                self.assertFalse((root / "dist").exists())
+
+    @staticmethod
+    def write_versioned_apps(root: Path) -> None:
+        (root / "Cargo.toml").write_text(
+            '[workspace.package]\nversion = "9.8.7"\n', encoding="utf-8"
+        )
+        for sdk in build_ios.TARGETS:
+            app = (
+                root / "ios/build/DerivedData/Build/Products"
+                / f"Release-{sdk}/PaperTrail.app"
+            )
+            app.mkdir(parents=True)
+            (app / "Info.plist").write_bytes(
+                plistlib.dumps({
+                    "CFBundleShortVersionString": "9.8.7",
+                    "CFBundleVersion": "1",
+                })
             )
 
     def test_packaging_rejects_existing_signing_material(self) -> None:
