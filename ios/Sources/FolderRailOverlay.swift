@@ -1,30 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
-import CoreTransferable
-import UniformTypeIdentifiers
-
-private extension UTType {
-    static let paperTrailFolderReorder = UTType(
-        exportedAs: "io.github.maennlse.paper-trail.folder-reorder",
-        conformingTo: .data
-    )
-}
-
-private struct FolderDragItem: Codable, Transferable {
-    let token: UUID
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .paperTrailFolderReorder)
-    }
-}
 
 struct FolderRailOverlay: View {
     @EnvironmentObject private var model: LibraryModel
     let newFolder: () -> Void
     let sync: () -> Void
     let editFolder: (FolderInfo) -> Void
-    @State private var dragTokens: [String: UUID] = [:]
-    @State private var dropTarget: String?
     var body: some View {
         VStack(spacing: 14) {
             ScrollView(showsIndicators: false) {
@@ -32,8 +13,18 @@ struct FolderRailOverlay: View {
                     tile(badge: "All", color: .blue,
                          selected: model.selectedFolder == nil) { model.select(nil) }
                         .accessibilityLabel("All Notes")
-                    ForEach(model.folders, id: \.path) { folder in
-                        folderTile(folder)
+                    if !model.folders.isEmpty {
+                        FolderBadgeList(
+                            folders: model.folders, selected: model.selectedFolder,
+                            select: { model.select($0) }, edit: editFolder,
+                            move: { path, offset in
+                                Task { await model.moveFolder(path, by: offset) }
+                            },
+                            reorder: { source, target, after in
+                                Task { await model.reorderFolder(source, relativeTo: target, after: after) }
+                            }
+                        )
+                        .frame(width: 48, height: CGFloat(model.folders.count * 62 - 14))
                     }
                     Button(action: newFolder) {
                         Image(systemName: "plus").font(.title2)
@@ -71,76 +62,6 @@ struct FolderRailOverlay: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { model.railOpen = false }
-        .onChange(of: model.folders.map(\.path), initial: true) { _, paths in
-            let previous = dragTokens
-            dragTokens = Dictionary(uniqueKeysWithValues: paths.map {
-                ($0, previous[$0] ?? UUID())
-            })
-        }
-    }
-
-    private func folderMenu(_ folder: FolderInfo) -> some View {
-        Button {
-            model.select(folder.path)
-        } label: {
-            tileLabel(badge: folder.badge, color: Color(folderHex: folder.color),
-                      selected: model.selectedFolder == folder.path)
-        }
-        .buttonStyle(.plain)
-        // A Menu owns its long-press recognizer and prevents the badge's
-        // drag interaction from lifting. A context menu cooperates with the
-        // native drag interaction on the same button.
-        .contextMenu {
-            Button("Edit Folder…", systemImage: "pencil") { editFolder(folder) }
-            Button("Move Up", systemImage: "arrow.up") {
-                Task { await model.moveFolder(folder.path, by: -1) }
-            }.disabled(model.folders.first?.path == folder.path)
-            Button("Move Down", systemImage: "arrow.down") {
-                Task { await model.moveFolder(folder.path, by: 1) }
-            }.disabled(model.folders.last?.path == folder.path)
-        }
-        .accessibilityLabel(folder.name)
-        .accessibilityAddTraits(model.selectedFolder == folder.path ? [.isSelected] : [])
-        .accessibilityAction(named: "Edit Folder") { editFolder(folder) }
-        .accessibilityAction(named: "Move Up") {
-            Task { await model.moveFolder(folder.path, by: -1) }
-        }
-        .accessibilityAction(named: "Move Down") {
-            Task { await model.moveFolder(folder.path, by: 1) }
-        }
-    }
-
-    private func folderTile(_ folder: FolderInfo) -> some View {
-        folderMenu(folder)
-            .draggable(FolderDragItem(token: dragTokens[folder.path] ?? UUID())) {
-                FolderBadge(badge: folder.badge, color: Color(folderHex: folder.color))
-            }
-            .dropDestination(for: FolderDragItem.self) { items, location in
-                drop(items, onto: folder.path, after: location.y >= 24)
-            } isTargeted: { targeted in
-                if targeted { dropTarget = folder.path }
-                else if dropTarget == folder.path { dropTarget = nil }
-            }
-            .overlay {
-                if dropTarget == folder.path {
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.accentColor, lineWidth: 2)
-                        .allowsHitTesting(false)
-                }
-            }
-    }
-
-    private func drop(_ items: [FolderDragItem], onto target: String, after: Bool) -> Bool {
-        // Only tokens issued by this sidebar can reorder its folders. Typed
-        // payloads contain no directory paths or note contents.
-        guard items.count == 1, let item = items.first,
-              let source = dragTokens.first(where: { $0.value == item.token })?.key,
-              source != target else { return false }
-        dropTarget = nil
-        Task {
-            await model.reorderFolder(source, relativeTo: target, after: after)
-        }
-        return true
     }
 
     private func tile(badge: String, color: Color,

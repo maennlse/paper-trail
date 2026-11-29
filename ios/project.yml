@@ -76,10 +76,6 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: Paper Trail OAuth
             CFBundleURLSchemes: [io.github.maennlse.paper-trail]
-        UTExportedTypeDeclarations:
-          - UTTypeIdentifier: io.github.maennlse.paper-trail.folder-reorder
-            UTTypeDescription: Paper Trail Folder Order
-            UTTypeConformsTo: [public.data]
         ITSAppUsesNonExemptEncryption: true
     settings:
       base:

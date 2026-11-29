@@ -136,7 +136,8 @@ test timings so reductions in animation-idle waits can be measured, not assumed.
   Drag a badge onto the upper/lower half of another badge to place it before/after
   that folder, or use Move Up/Down in the long-press menu or accessibility actions.
   All Notes stays fixed. Drag payloads contain sidebar-local opaque tokens, not
-  directory paths.
+  directory paths. A native collection view coordinates the badge's drag/drop
+  and context-menu interactions; there are no competing custom drag recognizers.
   The order is persisted locally without changing the default compose folder.
 - Registered folders in Preferences have separate glass pencil and disconnect
   buttons. Editing changes only the display name/color. Disconnecting requires
