@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct FolderRailOverlay: View {
     @EnvironmentObject private var model: LibraryModel
@@ -49,21 +50,29 @@ struct FolderRailOverlay: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: 20, height: 48)
                                 .contentShape(Rectangle())
-                                .draggable(folder.path)
+                                .onDrag { NSItemProvider(object: folder.path as NSString) }
                                 .accessibilityLabel("Reorder \(folder.name)")
                                 .accessibilityIdentifier("folder-drag-\(folder.name)")
                         }
-                        .dropDestination(for: String.self) { paths, location in
-                            guard paths.count == 1, let source = paths.first,
-                                  source != folder.path,
-                                  model.folders.contains(where: { $0.path == source }) else { return false }
-                            Task {
-                                await model.reorderFolder(source, relativeTo: folder.path,
-                                                          after: location.y >= 24)
+                        .onDrop(of: [UTType.text], isTargeted: Binding(
+                            get: { dropTarget == folder.path },
+                            set: { dropTarget = $0 ? folder.path : nil }
+                        )) { providers, location in
+                            guard providers.count == 1, let provider = providers.first,
+                                  provider.canLoadObject(ofClass: NSString.self) else { return false }
+                            // Use the native provider path on both ends. The
+                            // Transferable destination can miss drops in this
+                            // scrollable glass rail beside a native Menu.
+                            let after = location.y >= 24
+                            provider.loadObject(ofClass: NSString.self) { object, _ in
+                                guard let source = object as? String else { return }
+                                Task { @MainActor in
+                                    guard source != folder.path,
+                                          model.folders.contains(where: { $0.path == source }) else { return }
+                                    await model.reorderFolder(source, relativeTo: folder.path, after: after)
+                                }
                             }
                             return true
-                        } isTargeted: { targeted in
-                            dropTarget = targeted ? folder.path : nil
                         }
                         .overlay {
                             if dropTarget == folder.path {
