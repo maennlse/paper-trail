@@ -24,8 +24,8 @@ struct FolderBadgeList: UIViewRepresentable {
         view.accessibilityIdentifier = "folder-badges"
         view.backgroundColor = .clear
         view.contentInsetAdjustmentBehavior = .never
-        // Content fits the fixed-height list, but UIKit still needs its scroll
-        // interaction enabled to coordinate native drag sessions.
+        // Keep this the rail's only scroll container so ancestor scroll
+        // recognizers cannot compete with UIKit's native drag interaction.
         view.isScrollEnabled = true
         view.alwaysBounceVertical = false
         view.showsVerticalScrollIndicator = false

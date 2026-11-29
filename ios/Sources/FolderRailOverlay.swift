@@ -8,36 +8,36 @@ struct FolderRailOverlay: View {
     let editFolder: (FolderInfo) -> Void
     var body: some View {
         VStack(spacing: 14) {
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 14) {
-                    tile(badge: "All", color: .blue,
-                         selected: model.selectedFolder == nil) { model.select(nil) }
-                        .accessibilityLabel("All Notes")
-                    if !model.folders.isEmpty {
-                        FolderBadgeList(
-                            folders: model.folders, selected: model.selectedFolder,
-                            select: { model.select($0) }, edit: editFolder,
-                            move: { path, offset in
-                                Task { await model.moveFolder(path, by: offset) }
-                            },
-                            reorder: { source, target, after in
-                                Task { await model.reorderFolder(source, relativeTo: target, after: after) }
-                            }
-                        )
-                        .frame(width: 48, height: CGFloat(model.folders.count * 62 - 14))
-                    }
-                    Button(action: newFolder) {
-                        Image(systemName: "plus").font(.title2)
-                            .frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .controlSize(.large)
-                    .accessibilityLabel("New folder")
+            VStack(spacing: 14) {
+                tile(badge: "All", color: .blue,
+                     selected: model.selectedFolder == nil) { model.select(nil) }
+                    .accessibilityLabel("All Notes")
+                if !model.folders.isEmpty {
+                    FolderBadgeList(
+                        folders: model.folders, selected: model.selectedFolder,
+                        select: { model.select($0) }, edit: editFolder,
+                        move: { path, offset in
+                            Task { await model.moveFolder(path, by: offset) }
+                        },
+                        reorder: { source, target, after in
+                            Task { await model.reorderFolder(source, relativeTo: target, after: after) }
+                        }
+                    )
+                    .frame(width: 48)
+                    .frame(maxHeight: CGFloat(model.folders.count * 62 - 14))
                 }
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity)
+                Button(action: newFolder) {
+                    Image(systemName: "plus").font(.title2)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .accessibilityLabel("New folder")
+                Spacer(minLength: 0)
             }
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
             Divider().padding(.horizontal, 12)
             Menu {
                 Button("Sync Now", systemImage: "arrow.clockwise") {
