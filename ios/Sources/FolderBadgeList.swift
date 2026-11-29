@@ -143,7 +143,7 @@ struct FolderBadgeList: UIViewRepresentable {
         func collectionView(_ collectionView: UICollectionView,
                             itemsForBeginning session: UIDragSession,
                             at indexPath: IndexPath) -> [UIDragItem] {
-            log.notice("Native folder drag started")
+            log.notice("Native folder drag items prepared")
             // Only an opaque token can be transferred. The source path stays
             // in the local drag session, scoped to this exact collection.
             let item = UIDragItem(itemProvider: NSItemProvider(object: UUID().uuidString as NSString))
@@ -153,6 +153,10 @@ struct FolderBadgeList: UIViewRepresentable {
 
         func collectionView(_ collectionView: UICollectionView,
                             dragSessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
+
+        func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
+            log.notice("Native folder drag session started")
+        }
 
         func collectionView(_ collectionView: UICollectionView,
                             dragSessionAllowsMoveOperation session: UIDragSession) -> Bool { true }

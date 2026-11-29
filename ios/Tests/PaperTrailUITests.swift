@@ -167,9 +167,10 @@ final class PaperTrailUITests: XCTestCase {
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertTrue(target.waitForExistence(timeout: 5))
         XCTAssertFalse(app.images["folder-drag-Personal"].exists)
-        // The native drag starts on the badge itself, not a separate grip.
+        // Start directly on the badge and allow time for UIKit's native lift
+        // before moving, while retaining normal animation coverage.
         source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.5, thenDragTo: target.coordinate(
+            .press(forDuration: 1.5, thenDragTo: target.coordinate(
                 withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)),
                    withVelocity: .slow, thenHoldForDuration: 0.5)
         let reordered = XCTNSPredicateExpectation(
