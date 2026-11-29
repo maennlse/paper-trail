@@ -468,15 +468,6 @@ final class LibraryModel: NSObject, ObservableObject, ASWebAuthenticationPresent
         } catch { errorMessage = error.localizedDescription; return false }
     }
 
-    func reorderFolder(_ source: String, relativeTo target: String, after: Bool) async {
-        var paths = folders.map(\.path)
-        guard source != target, paths.contains(source), paths.contains(target) else { return }
-        paths.removeAll { $0 == source }
-        guard let index = paths.firstIndex(of: target) else { return }
-        paths.insert(source, at: index + (after ? 1 : 0))
-        await persistFolderOrder(paths)
-    }
-
     func moveFolder(_ path: String, by offset: Int) async {
         var paths = folders.map(\.path)
         guard let index = paths.firstIndex(of: path),

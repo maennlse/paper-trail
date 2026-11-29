@@ -134,7 +134,8 @@ final class PaperTrailUITests: XCTestCase {
     }
 
     func testFolderMenuOrderPersistsWithoutDragHandles() {
-        let app = fixtureApp()
+        // Exercise the native context menu with ordinary app animations.
+        let app = fixtureApp(reduceAnimations: false)
         XCTAssertTrue(app.buttons["folder-toggle"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 20))
         app.buttons["folder-toggle"].tap()
@@ -155,36 +156,18 @@ final class PaperTrailUITests: XCTestCase {
         app.buttons["folder-toggle"].tap()
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertLessThan(source.frame.minY, target.frame.minY)
-    }
-
-    func testFolderBadgeDragOrderPersistsWithoutHandles() {
-        // Keep native gesture/animation coverage in both PR and release CI.
-        let app = fixtureApp(reduceAnimations: false)
-        XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 20))
-        app.buttons["folder-toggle"].tap()
-        let source = railFolder("Personal", in: app)
-        let target = railFolder("Work Notes", in: app)
-        XCTAssertTrue(source.waitForExistence(timeout: 5))
-        XCTAssertTrue(target.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.images["folder-drag-Personal"].exists)
-        // Start directly on the badge and allow time for UIKit's native lift
-        // before moving, while retaining normal animation coverage.
-        source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 1.5, thenDragTo: target.coordinate(
-                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)),
-                   withVelocity: .slow, thenHoldForDuration: 0.5)
-        let reordered = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in source.frame.minY < target.frame.minY }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [reordered], timeout: 10), .completed)
+        source.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Move Down"].waitForExistence(timeout: 5))
+        app.buttons["Move Down"].tap()
+        let movedDown = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in source.frame.minY > target.frame.minY }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [movedDown], timeout: 10), .completed)
         app.terminate()
         app.launch()
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 20))
         app.buttons["folder-toggle"].tap()
         XCTAssertTrue(source.waitForExistence(timeout: 5))
-        XCTAssertLessThan(source.frame.minY, target.frame.minY)
-        // A stationary long press must still expose the folder menu.
-        source.press(forDuration: 1)
-        XCTAssertTrue(app.buttons["Edit Folder…"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(source.frame.minY, target.frame.minY)
     }
 
     func testRegisteredFolderActionsAreIndependentAndDisconnectRequiresConfirmation() {

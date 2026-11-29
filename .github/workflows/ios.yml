@@ -107,7 +107,6 @@ jobs:
             TESTS+=("-only-testing:PaperTrailStateTests")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testMoveNoteAndEditFolderPersist")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFolderMenuOrderPersistsWithoutDragHandles")
-            TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFolderBadgeDragOrderPersistsWithoutHandles")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testRegisteredFolderActionsAreIndependentAndDisconnectRequiresConfirmation")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testRailAndPlainTextRoundTrip")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFindAndPrepareNativeShareWithoutChangingNote")
@@ -134,19 +133,11 @@ jobs:
           name: paper-trail-ios-screenshots
           path: ios/build/screenshots
           if-no-files-found: ignore
-      - name: Export native folder drag diagnostics
-        if: failure() && env.DEVICE_ID != ''
-        run: |
-          xcrun simctl spawn "$DEVICE_ID" log show --last 30m --style compact \
-            --predicate 'subsystem == "io.github.maennlse.paper-trail" AND category == "folder-drag"' \
-            > ios/build/folder-drag.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: paper-trail-ios-test-results
-          path: |
-            ios/build/*.xcresult
-            ios/build/folder-drag.log
+          path: ios/build/*.xcresult
           if-no-files-found: ignore
 
   # Keep the existing required check fail-closed if build/preflight/tests fail.

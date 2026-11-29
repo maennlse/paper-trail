@@ -81,9 +81,9 @@ remain clear reading surfaces, without stacked blur or tinted text backgrounds.
 The library has a floating search capsule between circular folder and **+**
 controls. The editor uses **Done** and a **Note actions** menu, with a separate
 save/language accessory. Sheets use the system presentation and drag indicator.
-Tap a folder badge to select it, long-press it for editing and Move Up/Down
-actions, or drag the badge onto another folder to reorder. The sidebar has no
-drag handles; reordering is also available to VoiceOver.
+Tap a folder badge to select it, or right-click/long-press it for editing and
+Move Up/Down actions. Badge drag-and-drop is not supported; reordering is also
+available to VoiceOver.
 Its add-folder and sync controls use native circular Liquid Glass buttons.
 
 Older iOS versions are not supported. Reduce Transparency and Increase Contrast
@@ -104,8 +104,8 @@ Routine functional UI tests request reduced app animations through
 `PAPERTRAIL_TEST_REDUCE_ANIMATIONS=1`. This flag is honored **only in simulator
 builds with a valid, isolated UUID `PAPERTRAIL_TEST_PROFILE`**. It disables UIKit
 and SwiftUI app animations and reduces motion in the app's SwiftUI controls;
-it does not disable XCTest synchronization or skip assertions. Native folder-drag
-coverage and readme screenshot capture explicitly retain normal animations.
+it does not disable XCTest synchronization or skip assertions. Native folder-menu
+ordering coverage and readme screenshot capture explicitly retain normal animations.
 Physical-device builds and ordinary user launches are unaffected. CI logs include
 test timings so reductions in animation-idle waits can be measured, not assumed.
 
@@ -130,14 +130,11 @@ test timings so reductions in animation-idle waits can be measured, not assumed.
   the note overview and sidebar reuse the same badge and shared initials.
 - The 76pt rail overlays a dimmed list without reflow. Open it with the sidebar
   button or a rightward left-edge swipe; dismiss with a scrim tap or left swipe
-  on the scrim. Folder badges support native drag and drop as well as the
-  long-press action menu.
+  on the scrim. Folder badges expose a native right-click/long-press action menu.
 - Colored folder silhouettes, initials, and selection indicators follow GTK.
-  Drag a badge onto the upper/lower half of another badge to place it before/after
-  that folder, or use Move Up/Down in the long-press menu or accessibility actions.
-  All Notes stays fixed. Drag payloads contain sidebar-local opaque tokens, not
-  directory paths. A native collection view coordinates the badge's drag/drop
-  and context-menu interactions; there are no competing custom drag recognizers.
+   Use Move Up/Down in the right-click/long-press menu or accessibility actions
+   to reorder folders. All Notes stays fixed. A native collection view provides
+   scrolling, selection, and context menus, with badge drag-and-drop disabled.
   The order is persisted locally without changing the default compose folder.
 - Registered folders in Preferences have separate glass pencil and disconnect
   buttons. Editing changes only the display name/color. Disconnecting requires

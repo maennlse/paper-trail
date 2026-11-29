@@ -12,8 +12,8 @@
   sync no longer adds progress text above the note list.
 - Independent edit/disconnect icon buttons in iOS Preferences. Disconnecting now
   requires confirmation and never deletes local files or remote notes.
-- Native drag-and-drop on iOS folder badges without visible handles; long-press
-  menus and accessible Move Up/Down reordering remain available.
+- iOS folder reordering through native right-click/long-press menus and
+  accessible Move Up/Down actions, without visible drag handles.
 - Correct iOS bundle version metadata and packaging checks for both device and
   simulator apps. All platforms use the unified release version 0.8.2.
 

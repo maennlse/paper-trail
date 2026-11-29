@@ -18,9 +18,6 @@ struct FolderRailOverlay: View {
                         select: { model.select($0) }, edit: editFolder,
                         move: { path, offset in
                             Task { await model.moveFolder(path, by: offset) }
-                        },
-                        reorder: { source, target, after in
-                            Task { await model.reorderFolder(source, relativeTo: target, after: after) }
                         }
                     )
                     .frame(width: 48)

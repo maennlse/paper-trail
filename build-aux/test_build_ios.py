@@ -46,7 +46,7 @@ class IOSBuildTests(unittest.TestCase):
     def test_animation_optimization_keeps_isolation_and_normal_gesture_coverage(
         self,
     ) -> None:
-        """Functional UI speedups must not alter normal apps or remove drag checks."""
+        """Functional UI speedups must preserve isolation and native menu coverage."""
         root = Path(__file__).resolve().parent.parent
         app = (root / "ios/Sources/PaperTrailApp.swift").read_text(encoding="utf-8")
         self.assertIn("#if targetEnvironment(simulator)", app)
@@ -54,13 +54,26 @@ class IOSBuildTests(unittest.TestCase):
         self.assertIn("UIView.setAnimationsEnabled(false)", app)
         self.assertIn("transaction.disablesAnimations = true", app)
         tests = (root / "ios/Tests/PaperTrailUITests.swift").read_text(encoding="utf-8")
-        drag = tests.split("func testFolderBadgeDragOrderPersistsWithoutHandles()", 1)[
-            1
-        ]
-        drag = drag.split("\n    func ", 1)[0]
-        self.assertIn("fixtureApp(reduceAnimations: false)", drag)
-        self.assertIn("thenDragTo:", drag)
-        self.assertIn("XCTAssertLessThan(source.frame.minY, target.frame.minY)", drag)
+        menu = tests.split("func testFolderMenuOrderPersistsWithoutDragHandles()", 1)[1]
+        menu = menu.split("\n    func ", 1)[0]
+        self.assertIn("fixtureApp(reduceAnimations: false)", menu)
+        self.assertIn('app.buttons["Move Up"].tap()', menu)
+        self.assertIn('app.buttons["Move Down"].tap()', menu)
+        self.assertIn("XCTAssertLessThan(source.frame.minY, target.frame.minY)", menu)
+        self.assertIn(
+            "XCTAssertGreaterThan(source.frame.minY, target.frame.minY)", menu
+        )
+        workflow = (root / ".github/workflows/ios.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "-only-testing:PaperTrailUITests/PaperTrailUITests/"
+            "testFolderMenuOrderPersistsWithoutDragHandles",
+            workflow,
+        )
+        badges = (root / "ios/Sources/FolderBadgeList.swift").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("view.dragInteractionEnabled = false", badges)
+        self.assertNotIn("UICollectionViewDragDelegate", badges)
         project = (root / "ios/project.yml").read_text(encoding="utf-8")
         self.assertIn("- Sources/UITestConfiguration.swift", project)
 
