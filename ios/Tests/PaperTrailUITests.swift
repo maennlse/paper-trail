@@ -151,8 +151,7 @@ final class PaperTrailUITests: XCTestCase {
         let targetGrip = app.images["folder-drag-Work Notes"]
         XCTAssertTrue(grip.waitForExistence(timeout: 5))
         XCTAssertTrue(targetGrip.waitForExistence(timeout: 5))
-        // Allow UIKit's lift to finish before moving; drop on the grip rather
-        // than the adjacent native menu's independent interaction.
+        // Reorder using the dedicated grip, not the adjacent menu control.
         grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 1, thenDragTo: targetGrip.coordinate(
                 withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)),
@@ -391,6 +390,10 @@ final class PaperTrailUITests: XCTestCase {
             predicate: NSPredicate(format: "exists == true AND hittable == true"), object: search)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
         XCTAssertGreaterThan(search.frame.midY, app.frame.midY)
+        search.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        // Keyboard presentation can change the safe-area layout. Reacquire
+        // the field before typing rather than sending keys during that change.
         search.tap()
         search.typeText("long walk")
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 5))
