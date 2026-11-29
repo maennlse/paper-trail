@@ -3,8 +3,7 @@ import XCTest
 
 final class PaperTrailUITests: XCTestCase {
     func testFolderColorSwatchesShowSelectionAndCreateFolder() {
-        let app = XCUIApplication()
-        app.launchEnvironment["PAPERTRAIL_TEST_PROFILE"] = UUID().uuidString
+        let app = isolatedApp()
         app.launch()
         XCTAssertTrue(app.buttons["folder-toggle"].waitForExistence(timeout: 20))
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"),
@@ -33,8 +32,7 @@ final class PaperTrailUITests: XCTestCase {
     }
 
     func testSyncDefaultsToSingleURLAndUnifiedActions() {
-        let app = XCUIApplication()
-        app.launchEnvironment["PAPERTRAIL_TEST_PROFILE"] = UUID().uuidString
+        let app = isolatedApp()
         app.launch()
         XCTAssertTrue(app.buttons["folder-toggle"].waitForExistence(timeout: 20))
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"),
@@ -60,8 +58,7 @@ final class PaperTrailUITests: XCTestCase {
     }
 
     func testRailAndPlainTextRoundTrip() {
-        let app = XCUIApplication()
-        app.launchEnvironment["PAPERTRAIL_TEST_PROFILE"] = UUID().uuidString
+        let app = isolatedApp()
         app.launch()
         XCTAssertTrue(app.buttons["folder-toggle"].waitForExistence(timeout: 20))
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"),
@@ -161,7 +158,8 @@ final class PaperTrailUITests: XCTestCase {
     }
 
     func testFolderBadgeDragOrderPersistsWithoutHandles() {
-        let app = fixtureApp()
+        // Keep native gesture/animation coverage in both PR and release CI.
+        let app = fixtureApp(reduceAnimations: false)
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 20))
         app.buttons["folder-toggle"].tap()
         let source = app.buttons["Personal"]
@@ -245,7 +243,7 @@ final class PaperTrailUITests: XCTestCase {
     }
 
     func testCaptureReadmeScreenshots() {
-        let app = fixtureApp()
+        let app = fixtureApp(reduceAnimations: false)
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 20))
         // Exclude the binary-safety fixture from the demonstration screenshots.
         app.cells.containing(.staticText, identifier: "sample.bin").firstMatch.swipeLeft()
@@ -490,8 +488,7 @@ final class PaperTrailUITests: XCTestCase {
     }
 
     func testEmptyLibraryKeepsBottomSearchVisibleAfterPullToRefresh() {
-        let app = XCUIApplication()
-        app.launchEnvironment["PAPERTRAIL_TEST_PROFILE"] = UUID().uuidString
+        let app = isolatedApp()
         app.launch()
         XCTAssertTrue(app.buttons["compose"].waitForExistence(timeout: 20))
         let ready = XCTNSPredicateExpectation(
@@ -552,9 +549,15 @@ final class PaperTrailUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, file: file, line: line)
     }
 
-    private func fixtureApp() -> XCUIApplication {
+    private func isolatedApp(reduceAnimations: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["PAPERTRAIL_TEST_PROFILE"] = UUID().uuidString
+        app.launchEnvironment["PAPERTRAIL_TEST_REDUCE_ANIMATIONS"] = reduceAnimations ? "1" : "0"
+        return app
+    }
+
+    private func fixtureApp(reduceAnimations: Bool = true) -> XCUIApplication {
+        let app = isolatedApp(reduceAnimations: reduceAnimations)
         app.launchEnvironment["PAPERTRAIL_TEST_FIXTURES"] = "1"
         app.launch()
         return app

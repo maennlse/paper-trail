@@ -94,6 +94,21 @@ CI builds with Xcode 26.2, runs state and focused UI tests on iOS 26 for PRs,
 and runs the full iOS 26 suite for releases.
 Physical-device appearance, landscape, large text, and VoiceOver need manual review.
 
+### Simulator CI performance
+
+Simulator boot starts before test artifacts are downloaded/restored. Tests still
+wait for boot readiness and use an explicit ARM64 destination with
+`test-without-building`; the final iOS check requires all selected tests to pass.
+
+Routine functional UI tests request reduced app animations through
+`PAPERTRAIL_TEST_REDUCE_ANIMATIONS=1`. This flag is honored **only in simulator
+builds with a valid, isolated UUID `PAPERTRAIL_TEST_PROFILE`**. It disables UIKit
+and SwiftUI app animations and reduces motion in the app's SwiftUI controls;
+it does not disable XCTest synchronization or skip assertions. Native folder-drag
+coverage and README screenshot capture explicitly retain normal animations.
+Physical-device builds and ordinary user launches are unaffected. CI logs include
+test timings so reductions in animation-idle waits can be measured, not assumed.
+
 ## Storage and UI behavior
 
 - Default storage: `Documents/Paper Trail`, exposed in Files through

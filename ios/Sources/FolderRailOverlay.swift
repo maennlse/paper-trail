@@ -171,11 +171,14 @@ struct FolderRailOverlay: View {
 private struct SyncReloadIcon: View {
     let active: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.reducedTestAnimations) private var reducedTestAnimations
+
+    private var animates: Bool { active && !reduceMotion && !reducedTestAnimations }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animates)) { context in
             Image(systemName: "arrow.clockwise")
-                .rotationEffect(.degrees(active && !reduceMotion
+                .rotationEffect(.degrees(animates
                     ? context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360
                     : 0))
         }

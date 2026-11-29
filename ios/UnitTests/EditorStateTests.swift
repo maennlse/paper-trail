@@ -3,6 +3,29 @@ import Foundation
 import XCTest
 
 final class EditorStateTests: XCTestCase {
+    func testReducedAnimationModeRequiresExplicitIsolatedTestProfile() {
+        let profile = UUID().uuidString
+        XCTAssertFalse(UITestConfiguration.reduceAnimations(environment: [:]))
+        XCTAssertFalse(UITestConfiguration.reduceAnimations(environment: [
+            "PAPERTRAIL_TEST_REDUCE_ANIMATIONS": "1"
+        ]))
+        XCTAssertFalse(UITestConfiguration.reduceAnimations(environment: [
+            "PAPERTRAIL_TEST_PROFILE": "real-user",
+            "PAPERTRAIL_TEST_REDUCE_ANIMATIONS": "1"
+        ]))
+        XCTAssertFalse(UITestConfiguration.reduceAnimations(environment: [
+            "PAPERTRAIL_TEST_PROFILE": profile
+        ]))
+        XCTAssertFalse(UITestConfiguration.reduceAnimations(environment: [
+            "PAPERTRAIL_TEST_PROFILE": profile,
+            "PAPERTRAIL_TEST_REDUCE_ANIMATIONS": "0"
+        ]))
+        XCTAssertTrue(UITestConfiguration.reduceAnimations(environment: [
+            "PAPERTRAIL_TEST_PROFILE": profile,
+            "PAPERTRAIL_TEST_REDUCE_ANIMATIONS": "1"
+        ]))
+    }
+
     func testAboutUsesBundleVersionAndBuildWithoutHardCoding() {
         XCTAssertEqual(AppVersion.description(info: [
             "CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "42"

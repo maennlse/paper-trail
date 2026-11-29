@@ -26,6 +26,44 @@ class IOSBuildTests(unittest.TestCase):
         self.assertIn('CFBundleShortVersionString: "$(MARKETING_VERSION)"', project)
         self.assertIn('CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"', project)
 
+    def test_simulator_boot_overlaps_product_restore_and_pins_arm64(self) -> None:
+        """Avoid serial cold boot and ambiguous simulator architectures."""
+        root = Path(__file__).resolve().parent.parent
+        workflow = (root / ".github/workflows/ios.yml").read_text(encoding="utf-8")
+        simulator = workflow.split("  simulator:", 1)[1]
+        boot = simulator.index("Start simulator before restoring test products")
+        download = simulator.index("actions/download-artifact@")
+        restore = simulator.index("Restore simulator test products")
+        run = simulator.index("Run simulator UI and state tests")
+        self.assertLess(boot, download)
+        self.assertLess(download, restore)
+        self.assertLess(restore, run)
+        self.assertIn('simctl bootstatus "$DEVICE_ID" -b', simulator)
+        self.assertIn("id=$DEVICE_ID,arch=arm64", simulator)
+        self.assertIn("-parallel-testing-enabled NO", simulator)
+        self.assertIn("test-without-building", simulator)
+
+    def test_animation_optimization_keeps_isolation_and_normal_gesture_coverage(
+        self,
+    ) -> None:
+        """Functional UI speedups must not alter normal apps or remove drag checks."""
+        root = Path(__file__).resolve().parent.parent
+        app = (root / "ios/Sources/PaperTrailApp.swift").read_text(encoding="utf-8")
+        self.assertIn("#if targetEnvironment(simulator)", app)
+        self.assertIn("UITestConfiguration.reduceAnimations(", app)
+        self.assertIn("UIView.setAnimationsEnabled(false)", app)
+        self.assertIn("transaction.disablesAnimations = true", app)
+        tests = (root / "ios/Tests/PaperTrailUITests.swift").read_text(encoding="utf-8")
+        drag = tests.split("func testFolderBadgeDragOrderPersistsWithoutHandles()", 1)[
+            1
+        ]
+        drag = drag.split("\n    func ", 1)[0]
+        self.assertIn("fixtureApp(reduceAnimations: false)", drag)
+        self.assertIn("thenDragTo:", drag)
+        self.assertIn("XCTAssertLessThan(source.frame.minY, target.frame.minY)", drag)
+        project = (root / "ios/project.yml").read_text(encoding="utf-8")
+        self.assertIn("- Sources/UITestConfiguration.swift", project)
+
     def test_ios26_minimum_preserves_accessibility_surfaces(self) -> None:
         """Liquid Glass is native-only; accessibility must not depend on OS fallbacks."""
         root = Path(__file__).resolve().parent.parent

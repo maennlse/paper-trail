@@ -14,6 +14,7 @@ extension Color {
 struct NoteListView: View {
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.reducedTestAnimations) private var reducedTestAnimations
     @State private var showSync = false
     @State private var showPreferences = false
     @State private var showNewFolder = false
@@ -155,7 +156,8 @@ struct NoteListView: View {
                 .zIndex(2)
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.88), value: model.railOpen)
+        .animation(reduceMotion || reducedTestAnimations ? nil :
+                   .spring(response: 0.32, dampingFraction: 0.88), value: model.railOpen)
         .task(id: model.query) {
             do { try await Task.sleep(for: .milliseconds(150)) }
             catch { return }

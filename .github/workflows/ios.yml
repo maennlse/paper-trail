@@ -84,6 +84,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Start simulator before restoring test products
+        run: |
+          read -r DEVICE_ID DEVICE_STATE < <(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; x=next(x for runtime in sorted(d, reverse=True) if "iOS-26-" in runtime for x in d[runtime] if x["name"].startswith("iPhone")); print(x["udid"], x["state"])')
+          echo "DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
+          if [ "$DEVICE_STATE" != Booted ]; then
+            xcrun simctl boot "$DEVICE_ID"
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ios-test-build
@@ -107,10 +114,9 @@ jobs:
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testBottomSearchAndPlusCompose")
             TESTS+=("-only-testing:PaperTrailUITests/PaperTrailUITests/testFullSwipeDeleteStillRequiresConfirmationAndCancelKeepsTheNote")
           fi
-          DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for runtime in sorted(d, reverse=True) if "iOS-26-" in runtime for x in d[runtime] if x["name"].startswith("iPhone")))')
           xcrun simctl bootstatus "$DEVICE_ID" -b
-          xcodebuild -xctestrun "$TEST_RUN" \
-            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+          time xcodebuild -xctestrun "$TEST_RUN" \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID,arch=arm64" \
             -resultBundlePath ios/build/UITests.xcresult \
             -parallel-testing-enabled NO \
             test-without-building "${TESTS[@]}"
