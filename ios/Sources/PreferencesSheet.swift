@@ -49,44 +49,7 @@ struct PreferencesSheet: View {
                     Text("Choose a local or iCloud Drive folder. New notes are UTF-8 .txt files; existing text notes can use any extension.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("Registered Folders") {
-                    ForEach(model.folders, id: \.path) { folder in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading) {
-                                Label {
-                                    Text(folder.name)
-                                } icon: {
-                                    FolderBadge(badge: folder.badge, color: Color(folderHex: folder.color), size: 25)
-                                }
-                                Text(folder.path).font(.caption2).foregroundStyle(.secondary)
-                                    .lineLimit(2).truncationMode(.middle)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            Button { editingFolder = folder } label: {
-                                Image(systemName: "pencil").frame(width: 20, height: 20)
-                            }
-                            .buttonStyle(.glass)
-                            .buttonBorderShape(.circle)
-                            .controlSize(.large)
-                            .accessibilityLabel("Edit Folder")
-                            .accessibilityHint("Change the name and color of \(folder.name)")
-                            .accessibilityIdentifier("folder-edit-\(folder.name)")
-                            if model.folders.count > 1 {
-                                Button(role: .destructive) { disconnectingFolder = folder } label: {
-                                    Image(systemName: "eject").frame(width: 20, height: 20)
-                                }
-                                .buttonStyle(.glass)
-                                .buttonBorderShape(.circle)
-                                .controlSize(.large)
-                                .accessibilityLabel("Disconnect Folder")
-                                .accessibilityHint("Disconnect \(folder.name) from this device without deleting files")
-                                .accessibilityIdentifier("folder-disconnect-\(folder.name)")
-                            }
-                        }
-                    }
-                    Text("Disconnecting keeps files on disk and pauses sync for the folder.")
-                        .font(.caption)
-                }
+                registeredFolders
                 Section("Encryption") {
                     Button("Vault, Passphrase & Recovery") { encryption = true }
                     Text("Encryption protects sync data, not local note files. Vault locking does not hide notes stored on this device.")
@@ -149,23 +112,6 @@ struct PreferencesSheet: View {
             )) {
                 if let folder = editingFolder { NewFolderSheet(folder: folder) }
             }
-            .confirmationDialog("Disconnect Folder?", isPresented: Binding(
-                get: { disconnectingFolder != nil },
-                set: { if !$0 { disconnectingFolder = nil } }
-            ), titleVisibility: .visible, presenting: disconnectingFolder) { folder in
-                Button("Disconnect Folder", role: .destructive) {
-                    disconnectingFolder = nil
-                    saving = true
-                    Task {
-                        defer { saving = false }
-                        await model.forget(folder.path)
-                    }
-                }
-                .accessibilityIdentifier("confirm-folder-disconnect")
-                Button("Cancel", role: .cancel) { disconnectingFolder = nil }
-            } message: { folder in
-                Text("Disconnect “\(folder.name)” from this device? Files stay on disk, remote notes are kept, and sync pauses for this folder on this device only.")
-            }
             .alert("Paper Trail", isPresented: Binding(
                 get: { model.errorMessage != nil },
                 set: { if !$0 { model.errorMessage = nil } }
@@ -174,6 +120,68 @@ struct PreferencesSheet: View {
             } message: { Text(model.errorMessage ?? "") }
         }
         .interactiveDismissDisabled(saving)
+    }
+
+    private var registeredFolders: some View {
+        Section("Registered Folders") {
+            ForEach(model.folders, id: \.path) { folder in
+                registeredFolder(folder)
+            }
+            Text("Disconnecting keeps files on disk and pauses sync for the folder.")
+                .font(.caption)
+        }
+        .alert("Disconnect Folder?", isPresented: Binding(
+            get: { disconnectingFolder != nil },
+            set: { if !$0 { disconnectingFolder = nil } }
+        ), presenting: disconnectingFolder) { folder in
+            Button("Disconnect Folder", role: .destructive) {
+                disconnectingFolder = nil
+                saving = true
+                Task {
+                    defer { saving = false }
+                    await model.forget(folder.path)
+                }
+            }
+            .accessibilityIdentifier("confirm-folder-disconnect")
+            Button("Cancel", role: .cancel) { disconnectingFolder = nil }
+        } message: { folder in
+            Text("Disconnect “\(folder.name)” from this device? Files stay on disk, remote notes are kept, and sync pauses for this folder on this device only.")
+        }
+    }
+
+    private func registeredFolder(_ folder: FolderInfo) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading) {
+                Label {
+                    Text(folder.name)
+                } icon: {
+                    FolderBadge(badge: folder.badge, color: Color(folderHex: folder.color), size: 25)
+                }
+                Text(folder.path).font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { editingFolder = folder } label: {
+                Image(systemName: "pencil").frame(width: 20, height: 20)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .accessibilityLabel("Edit Folder")
+            .accessibilityHint("Change the name and color of \(folder.name)")
+            .accessibilityIdentifier("folder-edit-\(folder.name)")
+            if model.folders.count > 1 {
+                Button(role: .destructive) { disconnectingFolder = folder } label: {
+                    Image(systemName: "eject").frame(width: 20, height: 20)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .accessibilityLabel("Disconnect Folder")
+                .accessibilityHint("Disconnect \(folder.name) from this device without deleting files")
+                .accessibilityIdentifier("folder-disconnect-\(folder.name)")
+            }
+        }
     }
 
     private var fontSection: some View {

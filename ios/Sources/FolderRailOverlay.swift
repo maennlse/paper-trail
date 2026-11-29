@@ -65,7 +65,17 @@ struct FolderRailOverlay: View {
     }
 
     private func folderMenu(_ folder: FolderInfo) -> some View {
-        Menu {
+        Button {
+            model.select(folder.path)
+        } label: {
+            tileLabel(badge: folder.badge, color: Color(folderHex: folder.color),
+                      selected: model.selectedFolder == folder.path)
+        }
+        .buttonStyle(.plain)
+        // A Menu owns its long-press recognizer and prevents the badge's
+        // drag interaction from lifting. A context menu cooperates with the
+        // native drag interaction on the same button.
+        .contextMenu {
             Button("Edit Folder…", systemImage: "pencil") { editFolder(folder) }
             Button("Move Up", systemImage: "arrow.up") {
                 Task { await model.moveFolder(folder.path, by: -1) }
@@ -73,13 +83,7 @@ struct FolderRailOverlay: View {
             Button("Move Down", systemImage: "arrow.down") {
                 Task { await model.moveFolder(folder.path, by: 1) }
             }.disabled(model.folders.last?.path == folder.path)
-        } label: {
-            tileLabel(badge: folder.badge, color: Color(folderHex: folder.color),
-                      selected: model.selectedFolder == folder.path)
-        } primaryAction: {
-            model.select(folder.path)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(folder.name)
         .accessibilityAddTraits(model.selectedFolder == folder.path ? [.isSelected] : [])
         .accessibilityAction(named: "Edit Folder") { editFolder(folder) }

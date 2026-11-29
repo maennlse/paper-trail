@@ -218,10 +218,11 @@ final class PaperTrailUITests: XCTestCase {
 
         let disconnect = app.buttons["folder-disconnect-Writing"]
         disconnect.tap()
-        let confirm = app.buttons["confirm-folder-disconnect"]
+        let dialog = app.alerts["Disconnect Folder?"]
+        let confirm = dialog.buttons["confirm-folder-disconnect"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["Edit Folder"].exists)
-        app.buttons["Cancel"].tap()
+        dialog.buttons["Cancel"].tap()
         XCTAssertTrue(renamedEdit.waitForExistence(timeout: 5))
 
         disconnect.tap()
@@ -472,16 +473,20 @@ final class PaperTrailUITests: XCTestCase {
         // the field before typing rather than sending keys during that change.
         search.tap()
         search.typeText("long walk")
+        XCTAssertTrue(app.staticTexts["Search Results"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 5))
+        // UICollectionView can retain offscreen accessibility snapshots of
+        // removed rows. Verify the actual visible results, not that cache.
         let filtered = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == false"), object: app.staticTexts["ideas.txt"])
+            predicate: NSPredicate(format: "exists == false OR hittable == false"),
+            object: app.staticTexts["ideas.txt"])
         XCTAssertEqual(XCTWaiter.wait(for: [filtered], timeout: 5), .completed)
         app.staticTexts["weekend.md"].tap()
         XCTAssertTrue(app.scrollViews["note-editor"].waitForExistence(timeout: 10))
         app.navigationBars.buttons["Done"].tap()
         XCTAssertTrue(app.staticTexts["weekend.md"].waitForExistence(timeout: 10))
         XCTAssertEqual(search.value as? String, "long walk")
-        XCTAssertFalse(app.staticTexts["ideas.txt"].exists)
+        XCTAssertFalse(app.staticTexts["ideas.txt"].isHittable)
     }
 
     func testEmptyLibraryKeepsBottomSearchVisibleAfterPullToRefresh() {
