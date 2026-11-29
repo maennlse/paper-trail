@@ -147,7 +147,9 @@ final class PaperTrailUITests: XCTestCase {
         let source = app.buttons["Personal"]
         let target = app.buttons["Work Notes"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
-        source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let grip = app.images["folder-drag-Personal"]
+        XCTAssertTrue(grip.waitForExistence(timeout: 5))
+        grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.5, thenDragTo: target.coordinate(
                 withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)),
                    withVelocity: .slow, thenHoldForDuration: 0.5)

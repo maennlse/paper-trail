@@ -75,6 +75,8 @@ remain clear reading surfaces, without stacked blur or tinted text backgrounds.
 The library has a floating search capsule between circular folder and **+**
 controls. The editor uses **Done** and a **Note actions** menu, with a separate
 save/language accessory. Sheets use the system presentation and drag indicator.
+Tap a folder badge to select it, long-press it for actions, or drag the adjacent
+reorder grip to move it. Move Up/Down actions remain available to VoiceOver.
 
 Older iOS versions are not supported. Reduce Transparency and Increase Contrast
 replace custom glass with opaque, outlined surfaces.
