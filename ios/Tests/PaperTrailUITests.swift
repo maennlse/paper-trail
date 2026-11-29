@@ -148,9 +148,13 @@ final class PaperTrailUITests: XCTestCase {
         let target = app.buttons["Work Notes"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         let grip = app.images["folder-drag-Personal"]
+        let targetGrip = app.images["folder-drag-Work Notes"]
         XCTAssertTrue(grip.waitForExistence(timeout: 5))
+        XCTAssertTrue(targetGrip.waitForExistence(timeout: 5))
+        // Allow UIKit's lift to finish before moving; drop on the grip rather
+        // than the adjacent native menu's independent interaction.
         grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.5, thenDragTo: target.coordinate(
+            .press(forDuration: 1, thenDragTo: targetGrip.coordinate(
                 withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)),
                    withVelocity: .slow, thenHoldForDuration: 0.5)
         let reordered = XCTNSPredicateExpectation(
