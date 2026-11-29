@@ -6,7 +6,13 @@ struct FolderRailOverlay: View {
     let newFolder: () -> Void
     let sync: () -> Void
     let editFolder: (FolderInfo) -> Void
-    @State private var dropTarget: String?
+    @State private var folderFrames: [String: CGRect] = [:]
+    @State private var draggingFolder: String?
+    @State private var dragLocation: CGPoint = .zero
+
+    private var dropTarget: String? {
+        folderFrames.first { $0.key != draggingFolder && $0.value.contains(dragLocation) }?.key
+    }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -49,24 +55,37 @@ struct FolderRailOverlay: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: 20, height: 48)
                                 .contentShape(Rectangle())
-                                .draggable(folder.path)
+                                .highPriorityGesture(
+                                    DragGesture(minimumDistance: 4, coordinateSpace: .named("folder-rail"))
+                                        .onChanged { value in
+                                            draggingFolder = folder.path
+                                            dragLocation = value.location
+                                        }
+                                        .onEnded { value in
+                                            defer { draggingFolder = nil }
+                                            guard let target = folderFrames.first(where: {
+                                                $0.key != folder.path && $0.value.contains(value.location)
+                                            }) else { return }
+                                            let after = value.location.y >= target.value.midY
+                                            Task {
+                                                await model.reorderFolder(folder.path, relativeTo: target.key,
+                                                                          after: after)
+                                            }
+                                        }
+                                )
                                 .accessibilityLabel("Reorder \(folder.name)")
                                 .accessibilityIdentifier("folder-drag-\(folder.name)")
                         }
-                        .dropDestination(for: String.self) { paths, location in
-                            guard paths.count == 1, let source = paths.first,
-                                  source != folder.path,
-                                  model.folders.contains(where: { $0.path == source }) else { return false }
-                            Task {
-                                await model.reorderFolder(source, relativeTo: folder.path,
-                                                          after: location.y >= 24)
+                        .onGeometryChange(for: CGRect.self) { proxy in
+                            proxy.frame(in: .named("folder-rail"))
+                        } action: { frame in
+                            if folderFrames[folder.path] != frame {
+                                folderFrames[folder.path] = frame
                             }
-                            return true
-                        } isTargeted: { targeted in
-                            dropTarget = targeted ? folder.path : nil
                         }
+                        .opacity(draggingFolder == folder.path ? 0.5 : 1)
                         .overlay {
-                            if dropTarget == folder.path {
+                            if draggingFolder != nil && dropTarget == folder.path {
                                 RoundedRectangle(cornerRadius: 10)
                                     .stroke(Color.accentColor, lineWidth: 2)
                                     .allowsHitTesting(false)
@@ -101,6 +120,16 @@ struct FolderRailOverlay: View {
         }
         .padding(.top, 8).padding(.bottom, 8)
         .frame(width: 76)
+        .coordinateSpace(name: "folder-rail")
+        .overlay(alignment: .topLeading) {
+            if let path = draggingFolder,
+               let folder = model.folders.first(where: { $0.path == path }) {
+                FolderBadge(badge: folder.badge, color: Color(folderHex: folder.color))
+                    .position(dragLocation)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .controlGlass(radius: 28)
         .padding(.leading, 8).padding(.vertical, 8)
         .accessibilityElement(children: .contain)
