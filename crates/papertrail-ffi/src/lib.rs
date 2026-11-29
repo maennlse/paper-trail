@@ -1959,14 +1959,19 @@ mod tests {
         .unwrap();
         let snapshot = app.snapshot(None, "".into()).unwrap();
         assert!(snapshot.notes[0].pinned);
-        assert!(snapshot.notes[0].path.contains("/Restored/"));
-        assert!(app.sync_profile().unwrap().folders[0].contains("/Restored/"));
-        let config = app.service.saved_config().unwrap().unwrap();
-        assert!(config
-            .download_dir
+        let restored = root.path().join("Restored").canonicalize().unwrap();
+        assert!(Path::new(&snapshot.notes[0].path)
+            .canonicalize()
             .unwrap()
-            .to_string_lossy()
-            .contains("/Restored/"));
+            .starts_with(&restored));
+        assert!(Path::new(&app.sync_profile().unwrap().folders[0])
+            .canonicalize()
+            .unwrap()
+            .starts_with(&restored));
+        let config = app.service.saved_config().unwrap().unwrap();
+        // The client canonicalizes its documents root, including macOS /var
+        // symlinks and Windows verbatim prefixes. Downloads need not exist yet.
+        assert!(config.download_dir.unwrap().starts_with(&restored));
     }
 
     #[test]

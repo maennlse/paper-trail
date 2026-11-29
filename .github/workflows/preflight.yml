@@ -1,0 +1,19 @@
+---
+name: Fast checks
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check formatting, helpers, versions, and offline sources
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          cargo +stable fmt --all --check
+          python3 -m unittest discover -s build-aux
+          python3 build-aux/generate_flatpak_sources.py --check

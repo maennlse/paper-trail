@@ -1,6 +1,6 @@
 # Native iOS client
 
-Paper Trail for iOS is an iOS 17+ SwiftUI app backed by the same Rust note,
+Paper Trail for iOS is an iOS 26+ SwiftUI app backed by the same Rust note,
 storage, metadata, crypto, and sync crates as the desktop and TUI clients.
 New notes are UTF-8 `.txt` files; existing notes may use any extension or none.
 Sync encryption does **not** encrypt
@@ -34,7 +34,7 @@ behavior still need verification on Apple's platforms.
 ## Build on a Mac
 
 Prerequisites: Apple Silicon macOS, Xcode 26.2 with iOS/simulator SDKs, Python 3.11+,
-Rust stable (1.88+), and XcodeGen. Install prerequisites yourself; build helpers
+Rust stable (1.91+), and XcodeGen. Install prerequisites yourself; build helpers
 do not install tools.
 
 ```sh
@@ -75,13 +75,15 @@ remain clear reading surfaces, without stacked blur or tinted text backgrounds.
 The library has a floating search capsule between circular folder and **+**
 controls. The editor uses **Done** and a **Note actions** menu, with a separate
 save/language accessory. Sheets use the system presentation and drag indicator.
+Tap a folder badge to select it, long-press it for actions, or drag the adjacent
+reorder grip to move it. Move Up/Down actions remain available to VoiceOver.
 
-On iOS 17/18, floating controls use system material instead. Reduce Transparency
-and Increase Contrast replace custom glass with opaque, outlined surfaces.
+Older iOS versions are not supported. Reduce Transparency and Increase Contrast
+replace custom glass with opaque, outlined surfaces.
 Reduce Motion disables custom panel/rail transitions; controls retain VoiceOver
 labels and Dynamic Type. Native system components handle their own accessibility.
-CI builds with Xcode 26.2, runs the full suite on iOS 26, and exercises Find,
-sharing, and state behavior on an iOS 18 simulator as a fallback check.
+CI builds with Xcode 26.2, runs state and focused UI tests on iOS 26 for PRs,
+and runs the full iOS 26 suite for releases.
 Physical-device appearance, landscape, large text, and VoiceOver need manual review.
 
 ## Storage and UI behavior

@@ -3,7 +3,7 @@ name = "papertrail-ffi"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version = "1.88"
+rust-version = "1.91"
 
 [lib]
 crate-type = ["lib", "staticlib", "cdylib"]
@@ -13,7 +13,7 @@ papertrail-core.workspace = true
 papertrail-storage.workspace = true
 papertrail-sync.workspace = true
 serde_json.workspace = true
-uniffi = "=0.29.5"
+uniffi = "=0.32.2"
 thiserror = "2"
 zeroize = "1"
 

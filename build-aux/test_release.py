@@ -74,6 +74,43 @@ class ReleaseTests(unittest.TestCase):
         ios = (root / ".github/workflows/ios.yml").read_text()
         self.assertIn("  workflow_call:", ios)
 
+    def test_branch_ci_coalesces_without_cancelling_release_jobs(self) -> None:
+        """Use distinct reusable-workflow groups; tags must never cancel siblings."""
+        root = Path(__file__).resolve().parent.parent
+        for workflow in ("rust", "tui", "server", "ios"):
+            text = (root / f".github/workflows/{workflow}.yml").read_text()
+            self.assertIn(
+                f"group: {workflow}-"
+                "${{ github.ref_type }}-${{ github.head_ref || github.ref_name }}",
+                text,
+            )
+            self.assertIn("cancel-in-progress: ${{ github.ref_type != 'tag' }}", text)
+            self.assertIn(
+                "${{ github.event.pull_request.draft && 'draft' || 'ready' }}", text
+            )
+            self.assertNotIn("  push:", text)
+            self.assertIn("ready_for_review", text)
+            self.assertIn("uses: $/.github/workflows/preflight.yml", text)
+            self.assertIn("github.event.pull_request.draft != true", text)
+            self.assertIn("always() && !cancelled()", text)
+
+        # PR shortcuts must not weaken tag builds or their publication gate.
+        for name in ("tui", "server"):
+            text = (root / f".github/workflows/{name}.yml").read_text()
+            self.assertIn("if: github.event_name != 'pull_request'", text)
+            for target in NATIVE_TARGETS:
+                self.assertIn(target, text)
+        ios = (root / ".github/workflows/ios.yml").read_text()
+        self.assertIn("FULL_TESTS: ${{ github.event_name != 'pull_request'", ios)
+        self.assertIn('if [ "$FULL_TESTS" != true ]; then', ios)
+        self.assertIn("-only-testing:PaperTrailStateTests", ios)
+        self.assertNotIn("iOS-18-", ios)
+        self.assertNotIn("FallbackTests.xcresult", ios)
+        self.assertIn("build-for-testing", ios)
+        self.assertIn("test-without-building", ios)
+        self.assertIn("needs: build", ios)
+        self.assertNotIn("    paths:", ios)
+
     def test_platform_version_drift_prevents_release(self) -> None:
         """The tag gate rejects mismatched native metadata and locked crates."""
         root = Path(__file__).resolve().parent.parent

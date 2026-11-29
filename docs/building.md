@@ -26,7 +26,7 @@ Nothing is installed or packaged. The prerequisites below still apply.
 python3 build-aux/build_local.py
 ```
 
-Requires Python 3.11+, Rust 1.88+, Cargo and the selected components' C/build
+Requires Python 3.11+, Rust 1.89+ (1.88+ without the server), Cargo and the selected components' C/build
 dependencies. The script asks for **native or standalone**, **Desktop/TUI/Server
 components**, and an output directory. It shows prerequisites and the exact Cargo
 command, then requires confirmation before building. Nothing is installed
