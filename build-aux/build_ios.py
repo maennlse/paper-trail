@@ -158,6 +158,43 @@ def build(root: Path, output: Path, dry_run: bool = False) -> Path | None:
     return package_artifacts(root, output)
 
 
+def validate_app_versions(root: Path, products: Path) -> None:
+    """Reject processed device/simulator metadata that differs from the release."""
+    # Validate processed bundle metadata, not just the Xcode build settings:
+    # XcodeGen's default Info.plist version can otherwise remain at 1.0.
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    version = manifest["workspace"]["package"]["version"]
+    builds: set[str] = set()
+    for sdk in TARGETS:
+        app = products / f"Release-{sdk}/PaperTrail.app"
+        try:
+            with (app / "Info.plist").open("rb") as source:
+                info = plistlib.load(source)
+        except (
+            OSError,
+            ValueError,
+            plistlib.InvalidFileException,
+            ExpatError,
+        ) as error:
+            raise ValueError(
+                f"Cannot read built app version in {app}: {error}"
+            ) from error
+        actual = (
+            info.get("CFBundleShortVersionString") if isinstance(info, dict) else None
+        )
+        if actual != version:
+            raise ValueError(
+                f"Built app version mismatch in {app}: found {actual!r}; "
+                f"CFBundleShortVersionString must match release version {version}"
+            )
+        build_number = info.get("CFBundleVersion")
+        if not isinstance(build_number, str) or not build_number.strip():
+            raise ValueError(f"Missing built app build number in {app}")
+        builds.add(build_number)
+    if len(builds) != 1:
+        raise ValueError("Device and simulator app build numbers do not match")
+
+
 def package_artifacts(root: Path, output: Path) -> Path:
     """Package app bundles without adding signatures or replacing previous output."""
     products = root / "ios/build/DerivedData/Build/Products"
@@ -172,30 +209,7 @@ def package_artifacts(root: Path, output: Path) -> Path:
                 "Refusing to package a previously signed app; "
                 "use a clean DerivedData directory"
             )
-    # Validate processed bundle metadata, not just the Xcode build settings:
-    # XcodeGen's default Info.plist version can otherwise remain at 1.0.
-    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-    version = manifest["workspace"]["package"]["version"]
-    builds: set[str] = set()
-    for sdk in TARGETS:
-        app = products / f"Release-{sdk}/PaperTrail.app"
-        try:
-            with (app / "Info.plist").open("rb") as source:
-                info = plistlib.load(source)
-        except (OSError, ValueError, plistlib.InvalidFileException, ExpatError) as error:
-            raise ValueError(f"Cannot read built app version in {app}: {error}") from error
-        actual = info.get("CFBundleShortVersionString") if isinstance(info, dict) else None
-        if actual != version:
-            raise ValueError(
-                f"Built app version mismatch in {app}: found {actual!r}; "
-                f"CFBundleShortVersionString must match release version {version}"
-            )
-        build_number = info.get("CFBundleVersion")
-        if not isinstance(build_number, str) or not build_number.strip():
-            raise ValueError(f"Missing built app build number in {app}")
-        builds.add(build_number)
-    if len(builds) != 1:
-        raise ValueError("Device and simulator app build numbers do not match")
+    validate_app_versions(root, products)
     output.mkdir(parents=True, exist_ok=True)
     destination = Path(tempfile.mkdtemp(prefix="ios-unsigned-", dir=output))
     with tempfile.TemporaryDirectory(prefix="papertrail-ios-") as temporary:

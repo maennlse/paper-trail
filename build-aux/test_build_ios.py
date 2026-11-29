@@ -20,6 +20,7 @@ class IOSBuildTests(unittest.TestCase):
     """Exercise build plans without invoking Cargo or Apple tooling."""
 
     def test_app_plist_uses_release_version_and_build_settings(self) -> None:
+        """Generated Info.plist must inherit the configured release/build versions."""
         root = Path(__file__).resolve().parent.parent
         project = (root / "ios/project.yml").read_text(encoding="utf-8")
         self.assertIn('CFBundleShortVersionString: "$(MARKETING_VERSION)"', project)
@@ -168,7 +169,7 @@ class IOSBuildTests(unittest.TestCase):
                             "CFBundleShortVersionString": "9.8.7",
                             "CFBundleVersion": "42",
                         },
-                        fmt=plistlib.FMT_BINARY,
+                        fmt=plistlib.PlistFormat.FMT_BINARY,
                     )
                 )
             output = root / "dist"
@@ -208,7 +209,8 @@ class IOSBuildTests(unittest.TestCase):
                     root = Path(directory)
                     self.write_versioned_apps(root)
                     app = (
-                        root / "ios/build/DerivedData/Build/Products"
+                        root
+                        / "ios/build/DerivedData/Build/Products"
                         / f"Release-{sdk}/PaperTrail.app"
                     )
                     info = {"CFBundleVersion": "1"}
@@ -223,7 +225,10 @@ class IOSBuildTests(unittest.TestCase):
                     run.assert_not_called()
                     self.assertFalse((root / "dist").exists())
 
-    def test_packaging_rejects_missing_plist_and_inconsistent_build_numbers(self) -> None:
+    def test_packaging_rejects_missing_plist_and_inconsistent_build_numbers(
+        self,
+    ) -> None:
+        """Incomplete or mismatched processed bundles must not enter an archive."""
         for failure in ("missing plist", "missing build", "different build"):
             with (
                 self.subTest(failure=failure),
@@ -232,7 +237,8 @@ class IOSBuildTests(unittest.TestCase):
                 root = Path(directory)
                 self.write_versioned_apps(root)
                 app = (
-                    root / "ios/build/DerivedData/Build/Products"
+                    root
+                    / "ios/build/DerivedData/Build/Products"
                     / "Release-iphonesimulator/PaperTrail.app"
                 )
                 plist = app / "Info.plist"
@@ -253,20 +259,24 @@ class IOSBuildTests(unittest.TestCase):
 
     @staticmethod
     def write_versioned_apps(root: Path) -> None:
+        """Create matching app metadata for isolated packaging regression tests."""
         (root / "Cargo.toml").write_text(
             '[workspace.package]\nversion = "9.8.7"\n', encoding="utf-8"
         )
         for sdk in build_ios.TARGETS:
             app = (
-                root / "ios/build/DerivedData/Build/Products"
+                root
+                / "ios/build/DerivedData/Build/Products"
                 / f"Release-{sdk}/PaperTrail.app"
             )
             app.mkdir(parents=True)
             (app / "Info.plist").write_bytes(
-                plistlib.dumps({
-                    "CFBundleShortVersionString": "9.8.7",
-                    "CFBundleVersion": "1",
-                })
+                plistlib.dumps(
+                    {
+                        "CFBundleShortVersionString": "9.8.7",
+                        "CFBundleVersion": "1",
+                    }
+                )
             )
 
     def test_packaging_rejects_existing_signing_material(self) -> None:
