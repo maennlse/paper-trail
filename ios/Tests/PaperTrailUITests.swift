@@ -171,7 +171,7 @@ final class PaperTrailUITests: XCTestCase {
         XCTAssertFalse(app.images["folder-drag-Personal"].exists)
         // The native drag starts on the badge itself, not a separate grip.
         source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 1, thenDragTo: target.coordinate(
+            .press(forDuration: 0.5, thenDragTo: target.coordinate(
                 withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)),
                    withVelocity: .slow, thenHoldForDuration: 0.5)
         let reordered = XCTNSPredicateExpectation(

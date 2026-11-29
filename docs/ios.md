@@ -120,7 +120,7 @@ Physical-device appearance, landscape, large text, and VoiceOver need manual rev
 - Colored folder silhouettes, initials, and selection indicators follow GTK.
   Drag a badge onto the upper/lower half of another badge to place it before/after
   that folder, or use Move Up/Down in the long-press menu or accessibility actions.
-  All Notes stays fixed. Drag payloads contain process-local opaque tokens, not
+  All Notes stays fixed. Drag payloads contain sidebar-local opaque tokens, not
   directory paths.
   The order is persisted locally without changing the default compose folder.
 - Registered folders in Preferences have separate glass pencil and disconnect

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
+import CoreTransferable
 import UniformTypeIdentifiers
 
 private extension UTType {
@@ -9,12 +10,20 @@ private extension UTType {
     )
 }
 
+private struct FolderDragItem: Codable, Transferable {
+    let token: UUID
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .paperTrailFolderReorder)
+    }
+}
+
 struct FolderRailOverlay: View {
     @EnvironmentObject private var model: LibraryModel
     let newFolder: () -> Void
     let sync: () -> Void
     let editFolder: (FolderInfo) -> Void
-    @State private var draggedFolder: (path: String, token: UUID)?
+    @State private var dragTokens: [String: UUID] = [:]
     @State private var dropTarget: String?
     var body: some View {
         VStack(spacing: 14) {
@@ -62,6 +71,12 @@ struct FolderRailOverlay: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { model.railOpen = false }
+        .onChange(of: model.folders.map(\.path), initial: true) { _, paths in
+            let previous = dragTokens
+            dragTokens = Dictionary(uniqueKeysWithValues: paths.map {
+                ($0, previous[$0] ?? UUID())
+            })
+        }
     }
 
     private func folderMenu(_ folder: FolderInfo) -> some View {
@@ -97,15 +112,17 @@ struct FolderRailOverlay: View {
 
     private func folderTile(_ folder: FolderInfo) -> some View {
         folderMenu(folder)
-            .onDrag { dragProvider(for: folder.path) } preview: {
+            .draggable(FolderDragItem(token: dragTokens[folder.path] ?? UUID())) {
                 FolderBadge(badge: folder.badge, color: Color(folderHex: folder.color))
             }
-            .onDrop(of: [UTType.paperTrailFolderReorder],
-                    isTargeted: dropTargetBinding(for: folder.path)) { providers, location in
-                drop(providers, onto: folder.path, after: location.y >= 24)
+            .dropDestination(for: FolderDragItem.self) { items, location in
+                drop(items, onto: folder.path, after: location.y >= 24)
+            } isTargeted: { targeted in
+                if targeted { dropTarget = folder.path }
+                else if dropTarget == folder.path { dropTarget = nil }
             }
             .overlay {
-                if dropTarget == folder.path, draggedFolder?.path != folder.path {
+                if dropTarget == folder.path {
                     RoundedRectangle(cornerRadius: 10)
                         .stroke(Color.accentColor, lineWidth: 2)
                         .allowsHitTesting(false)
@@ -113,45 +130,15 @@ struct FolderRailOverlay: View {
             }
     }
 
-    private func dropTargetBinding(for path: String) -> Binding<Bool> {
-        Binding(
-            get: { dropTarget == path },
-            set: { targeted in
-                if targeted { dropTarget = path }
-                else if dropTarget == path { dropTarget = nil }
-            }
-        )
-    }
-
-    private func dragProvider(for path: String) -> NSItemProvider {
-        let drag = (path: path, token: UUID())
-        draggedFolder = drag
-        let provider = NSItemProvider()
-        // Export only an opaque token, and only within this process.
-        // A folder path must never leave via a drag.
-        provider.registerDataRepresentation(
-            forTypeIdentifier: UTType.paperTrailFolderReorder.identifier,
-            visibility: .ownProcess
-        ) { completion in
-            completion(Data(drag.token.uuidString.utf8), nil)
-            return nil
-        }
-        return provider
-    }
-
-    private func drop(_ providers: [NSItemProvider], onto target: String, after: Bool) -> Bool {
-        guard let drag = draggedFolder, drag.path != target,
-              let provider = providers.first(where: {
-                  $0.hasItemConformingToTypeIdentifier(UTType.paperTrailFolderReorder.identifier)
-              }) else { return false }
-        provider.loadDataRepresentation(forTypeIdentifier: UTType.paperTrailFolderReorder.identifier) { data, error in
-            guard error == nil, data == Data(drag.token.uuidString.utf8) else { return }
-            Task { @MainActor in
-                guard draggedFolder?.token == drag.token else { return }
-                draggedFolder = nil
-                dropTarget = nil
-                await model.reorderFolder(drag.path, relativeTo: target, after: after)
-            }
+    private func drop(_ items: [FolderDragItem], onto target: String, after: Bool) -> Bool {
+        // Only tokens issued by this sidebar can reorder its folders. Typed
+        // payloads contain no directory paths or note contents.
+        guard items.count == 1, let item = items.first,
+              let source = dragTokens.first(where: { $0.value == item.token })?.key,
+              source != target else { return false }
+        dropTarget = nil
+        Task {
+            await model.reorderFolder(source, relativeTo: target, after: after)
         }
         return true
     }
