@@ -4,7 +4,7 @@
   Notes are plain text; titles/previews derive from content and filenames. Settings
   are path-keyed JSON. Atomic saves, local content conflicts, external editors,
   and local-only operation remain intact. Scope is GTK, TUI, and the sync server.
-- **Storage adaptation:** keep those files. Add a private local sync journal with
+- **Storage adaptation:** keep those files. Use a private local SQLite sync journal with
   random note-ID/path mappings, durable pending work, baselines and checkpoints.
   The server's SQLite database stores ciphertext and sync metadata, not a new
   authoritative local note database. Local files/baselines remain plaintext.
@@ -33,9 +33,9 @@
   never an identity/vault migration. Existing legacy profiles remain usable without
   resetting their identities; no frontend offers new manual setup or a manual
   fallback after discovery failure. Validate exact issuer metadata. Native public
-  GTK clients use system-browser Authorization Code + PKCE. TUI `:login-start` uses
-  discovered RFC 8628 device authorization for SSH/headless hosts; `:login-browser`
-  is an explicit alternative. Neither native flow embeds a client secret.
+  GTK clients use system-browser Authorization Code + PKCE. TUI device-code sign-in
+  uses discovered RFC 8628 device authorization for SSH/headless hosts.
+  **Sign In with Local Browser** is also available in the TUI sync window. Neither native flow embeds a client secret.
   API credentials are access tokens, not ID tokens. V1 accepts RFC 9068 JWT access
   tokens through discovered JWKS, with signature/issuer/expiry/audience validation.
   Explicit RFC 7662 introspection mode supports ZITADEL JWT and opaque access
@@ -54,7 +54,7 @@
   its identity. Rejection of a fresh note ID stops the run rather than recursively
   creating copies. Local collision filenames and settings observations are kept
   separate from synced names/metadata to prevent echo revisions.
-  GTK's direct trash button and TUI's `:sync-folders` deletion confirmation offer
+  GTK's direct trash button and the TUI deletion confirmation in `:sync` offer
   permanent server erasure while keeping local files. Both keep the configuration
   dialog/picker open and preserve other draft selections. An encrypted, monotonic
   deleted-folder marker disables the collection on every updated replica. After
@@ -67,7 +67,7 @@
   all withholding/forking. A new device initially trusts the supplied history.
 - **Platforms:** GTK has a bottom-left Sync icon/menu, live editing during network
   work, a quiet status indicator, and durable deferral of active-note updates.
-  TUI has equivalent commands and masked
+  TUI has an Encrypted Sync window and masked
   secret prompts. Tokens use platform secure storage, keys are memory-only.
   Sync follows unlock/foreground/manual requests. Configuration is prefilled and
   the sync arrow rotates during work when system animations are enabled.

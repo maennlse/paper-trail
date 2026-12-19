@@ -88,6 +88,82 @@ impl Remote for Memory {
     }
 }
 #[test]
+fn caught_up_sync_reuses_preflight_but_fetches_after_a_local_upload() {
+    struct Counted {
+        remote: Memory,
+        pulls: std::cell::Cell<usize>,
+    }
+
+    impl Remote for Counted {
+        fn changes(&self, cursor: u64, through: Option<u64>) -> io::Result<Changes> {
+            self.pulls.set(self.pulls.get() + 1);
+            self.remote.changes(cursor, through)
+        }
+
+        fn upload(&self, revision: &Revision) -> io::Result<Option<u64>> {
+            self.remote.upload(revision)
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let account = Account {
+        iss: "https://issuer.example".into(),
+        sub: "alice".into(),
+    };
+    let (vault, key, _) = Vault::create(&account, "a long enough test passphrase").unwrap();
+    let remote = Counted {
+        remote: Memory::default(),
+        pulls: std::cell::Cell::new(0),
+    };
+    let (mut engine, config, settings) = setup(temp.path(), "device", &account, &vault);
+    let note = config.folders[0].join("sample.txt");
+    fs::write(&note, "first version").unwrap();
+    engine.run(&remote, &config, &key, &settings, &[]).unwrap();
+    // Let preflight record the high-water mark from the prior upload.
+    engine.run(&remote, &config, &key, &settings, &[]).unwrap();
+    let cursor = engine.state.cursor;
+    let journal = fs::read(&engine.state_path).unwrap();
+
+    remote.pulls.set(0);
+    engine.run(&remote, &config, &key, &settings, &[]).unwrap();
+    assert_eq!(remote.pulls.get(), 1);
+    assert_eq!(engine.state.cursor, cursor);
+    assert!(engine.state.incoming.is_none());
+    assert!(fs::read(&engine.state_path).unwrap() == journal);
+
+    fs::write(&note, "second version").unwrap();
+    remote.pulls.set(0);
+    let phases = RefCell::new(Vec::new());
+    let counts = engine
+        .run_with_progress(&remote, &config, &key, &settings, &[], |phase| {
+            phases.borrow_mut().push(phase);
+        })
+        .unwrap();
+    assert_eq!(
+        phases.into_inner(),
+        [
+            SyncPhase::CheckingServer,
+            SyncPhase::PreparingFolders,
+            SyncPhase::ScanningLocal,
+            SyncPhase::Uploading(0),
+            SyncPhase::Fetching(0),
+            SyncPhase::Applying(1),
+        ]
+    );
+    assert_eq!(
+        counts,
+        SyncCounts {
+            uploaded: 1,
+            received: 1,
+            ..SyncCounts::default()
+        }
+    );
+    assert_eq!(remote.pulls.get(), 2);
+    assert_eq!(engine.state.cursor, cursor + 1);
+    assert!(engine.state.outgoing.is_empty());
+}
+
+#[test]
 fn deletion_is_independent_of_local_preparation_and_preserves_unpublished_work() {
     let temp = tempfile::tempdir().unwrap();
     let a = Account {
@@ -442,7 +518,30 @@ fn folder_erasure_keeps_local_edits_and_prevents_offline_reupload() {
         download_dir: Some(temp.path().join("downloads")),
         ..c1.clone()
     };
+    let page = remote.changes(fresh.state.cursor, None).unwrap();
+    fresh
+        .prepare_folders(&remote, &config, &key, &s1, &page)
+        .unwrap();
+    fresh.state.incoming = Some(page.clone());
+    fresh.save().unwrap();
+    let erased = page
+        .changes
+        .iter()
+        .find(|change| {
+            matches!(
+                change.revision.open_record(&key, &a).unwrap(),
+                Record::Erased { .. }
+            )
+        })
+        .unwrap();
+    assert!(fresh.apply_local(erased, &config, &key, &[]).unwrap());
+    assert!(fresh.state.known.contains_key(&erased.revision.id));
+    let journal = fresh.state_path.clone();
+    drop(fresh);
+    let mut fresh = Engine::open(journal).unwrap();
+    assert!(!fresh.state.known.contains_key(&erased.revision.id));
     fresh.run(&remote, &config, &key, &s1, &[]).unwrap();
+    assert!(fresh.state.known.contains_key(&erased.revision.id));
     assert!(fresh.state.bindings.is_empty());
     // Re-enabling is an explicit operation and assigns fresh folder/note IDs.
     let old_ids: BTreeSet<_> = one.state.notes.keys().cloned().collect();
@@ -790,19 +889,27 @@ fn unavailable_folder_never_becomes_deletion_and_account_binding_is_strict() {
 fn legacy_journals_upgrade_without_resetting_checkpoints_and_unknown_versions_fail_closed() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("sync/state.json");
-    let mut e = Engine::open(path.clone()).unwrap();
-    e.state.cursor = 17;
-    e.state.highwater = 19;
-    e.save().unwrap();
-    drop(e);
-    let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    legacy["version"] = serde_json::json!(1);
-    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut legacy = serde_json::to_value(State {
+        version: 1,
+        cursor: 17,
+        highwater: 19,
+        ..State::default()
+    })
+    .unwrap();
+    let original = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&path, &original).unwrap();
     let e = Engine::open(path.clone()).unwrap();
     assert_eq!(e.state.version, 4);
     assert_eq!(e.state.cursor, 17);
     assert_eq!(e.state.highwater, 19);
+    assert_eq!(fs::read(&path).unwrap(), original);
     e.save().unwrap();
+    drop(e);
+    assert!(fs::read(&path).unwrap().starts_with(b"SQLite format 3\0"));
+    let e = Engine::open(path.clone()).unwrap();
+    assert_eq!(e.state.cursor, 17);
+    assert_eq!(e.state.highwater, 19);
     drop(e);
     legacy["version"] = serde_json::json!(99);
     let bytes = serde_json::to_vec(&legacy).unwrap();
@@ -1716,9 +1823,8 @@ fn display_label_renames_survive_sync_restart_and_differently_named_device_mappi
 
     // Old journals have no display-label observation. A pending rename must
     // still be published on the first sync after upgrade.
+    let mut legacy = serde_json::to_value(&one.state).unwrap();
     drop(one);
-    let mut legacy: serde_json::Value =
-        serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
     legacy["bindings"][id]
         .as_object_mut()
         .unwrap()

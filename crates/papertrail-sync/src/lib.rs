@@ -7,6 +7,7 @@ pub mod engine;
 mod erasure;
 pub mod folders;
 mod http_error;
+mod journal;
 pub mod local;
 use papertrail_crypto::{Account, Changes, Revision, Vault};
 use reqwest::blocking::{Client, Response};

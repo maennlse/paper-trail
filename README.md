@@ -45,9 +45,10 @@ the server does not hold the decryption key. Local-only use needs no account.
 
 ![Paper Trail TUI showing matching folder colors, All notes, and an editor preview](data/screenshots/tui.png)
 
-The [interactive sync-folder checklist](data/screenshots/tui-sync-folders.png)
-keeps selection inside the terminal: open `:sync-folders`, toggle with Space or a
-click, then Enter to save or Esc to cancel. Unselecting never deletes notes.
+Open `:sync` to configure the server, sign in, unlock the vault, or run sync.
+Press Tab within the window to open the
+[interactive sync-folder checklist](data/screenshots/tui-sync-folders.png).
+Use Space or click to toggle a folder and Enter to save.
 
 Screenshots show the actual applications with isolated demonstration notes.
 

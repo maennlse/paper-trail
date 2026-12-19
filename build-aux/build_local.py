@@ -227,7 +227,7 @@ def summary(build: Build) -> None:
         f"Output: {build.output} / new timestamped directory (existing files are kept)"
     )
     print(
-        "Prerequisites: Rust 1.89+ (1.88+ without server), Cargo, a C toolchain; "
+        "Prerequisites: Rust 1.89+, Cargo, a C toolchain; "
         "Python 3.11+ for packaging."
     )
     if "gtk" in build.components:

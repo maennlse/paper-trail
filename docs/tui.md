@@ -44,7 +44,7 @@ using the built-in editor until you opt in.
   built-in Vim-style emulation.
 - **F2** opens Paper Trail commands from any pane; **F6 / Shift-F6** changes panes.
   Type commands after the displayed `:` without adding another colon. For example,
-  F2 → `sync-folders` → Enter opens sync selection; F2 → `q` saves and quits the app.
+  F2 → `sync` → Enter opens Encrypted Sync; F2 → `q` saves and quits the app.
 - Mouse input and bracketed paste are forwarded to Neovim inside its pane.
   `--no-mouse` is still respected. Resizing the terminal resizes the embedded UI.
 - Normal Neovim configuration/plugins load by default. For predictable defaults,
@@ -71,7 +71,7 @@ change. Sync protects the active managed buffer even while focus is in a sidebar
 Paper Trail mirrors real buffer changes independently. If the Neovim child exits
 or crashes, latest **observed** text is retained, automatic saving pauses, and focus
 returns to Notes. Enter restarts Neovim; F2 → `w` saves, `saveas PATH` preserves a
-copy, or `reload!` explicitly discards pending edits. Neovim's `:q`/`:q!` closes the
+copy, or `refresh!` explicitly discards pending edits. Neovim's `:q`/`:q!` closes the
 editor child, not Paper Trail; it does not silently discard the host's retained text.
 Use Paper Trail's F2 → `q!` when you explicitly want to discard and quit the app.
 
@@ -103,8 +103,8 @@ save leaves the original note, selection, and edits intact.
 The folder column defaults to **7 terminal cells**, configurable with
 `:set folder-width 7` through `:set folder-width 30`. Existing custom widths are preserved;
 `:path` opens a wrapping, scrollable full-path dialog. Below 80 columns the folder
-pane hides automatically; pane navigation skips it. Folders remain accessible
-through `:folder-open PATH` or `:folder-open NUMBER`.
+pane hides automatically; pane navigation skips it. Open `:sync`, press Tab
+for **Folders**, then press **f** for local folder actions.
 
 The note column uses automatic sizing by default. Set a fixed width with
 `:set note-width N` (10–80 terminal cells), or restore automatic sizing with
@@ -114,7 +114,7 @@ the rendered width shrinks as needed to leave at least 20 cells for the editor.
 The folder column shows only **[All]** and GTK-style two-letter badges, without
 numbers, leading markers, or full names. The active folder badge is underlined.
 All stays first and does not change folder numbers used by
-`:folder-open NUMBER` or `:move NUMBER`; `:path` shows full folder information.
+the **Open Folder by Path** prompt or `:move NUMBER`. `:path` shows full folder information.
 No special icon font is needed.
 Folder badges and note titles use GTK's exact shared RGB presets and custom
 colors, including in All/search views. Focused rows use the folder color with
@@ -161,47 +161,36 @@ not part of this frontend.
 ## Commands
 
 Press **:** in built-in normal mode, or **F2** from either editor, type a command,
-then **Enter**. **Esc** cancels. `:` inside the Neovim pane belongs to Neovim.
+then **Enter**. **Esc** cancels, and **F1** opens Paper Trail help. `:` inside
+the Neovim pane belongs to Neovim.
 
-**Tab / Shift-Tab** completes and cycles matching commands, `:set` options and
-folder widths, preset colors, and saved folder numbers. `:folder-open` and `:move`
-complete directory paths; `:saveas` completes files and directories. Paths with
+**Tab / Shift-Tab** completes commands and `:set` options. `:move` completes
+directory paths and saved folder numbers, and `:saveas` completes files and
+directories. In `:sync`, the local folder prompts also complete folders,
+saved folder numbers, and preset colors. Paths with
 spaces or Unicode and `~/` home paths are supported. A unique directory can be
 completed further with another Tab. Suggestions appear above the prompt and
 never execute a command; Enter is still required. Typing, pasting, or Backspace
 starts a new completion cycle. Tab switches panes only when no prompt is open.
 
-Commands are grouped consistently as `folder-*`, `login-*`, `vault-*`, and
-`sync-*`. Note/editing commands and familiar Vim shortcuts (`:w`, `:q`, `:wq`,
-`:q!`, `:x`, `:quit`) are unchanged. Retired names are not executable aliases:
-they return a replacement hint without performing any action.
-
-| Retired command                                                                           | Replacement                                                     |
-| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `:folder`, `:close-folder`, `:all`, `:color`                                              | `:folder-open`, `:folder-close`, `:folder-all`, `:folder-color` |
-| `:login`, `:logout`                                                                       | `:login-start`, `:login-sign-out`                               |
-| `:unlock`, `:lock`                                                                        | `:vault-unlock`, `:vault-lock`                                  |
-| `:create-vault`, `:recover-vault`, `:change-passphrase`                                   | `:vault-create`, `:vault-recover`, `:vault-change-passphrase`   |
-| `:sync-add-folder`, `:sync-remove-folder`, `:sync-select-folder`, `:sync-unselect-folder` | Select/uncheck rows in `:sync-folders`                          |
+Open `:sync` to configure the server, sign in, manage the vault, or run sync.
+Press Tab for **Folders** and **f** to manage local folders. The sidebar’s
+**All** row shows notes from every opened folder.
 
 | Command                                      | Action                                                            |
 | -------------------------------------------- | ----------------------------------------------------------------- |
-| `:w`, `:q`, `:wq`                            | Save / save and quit; failed saves prevent quitting               |
+| `:w`, `:q`                            | Save / save and quit; failed saves prevent quitting               |
 | `:q!`                                        | Explicitly discard pending edits and quit                         |
 | `:new [NAME]`, `:rename NAME`                | Create / rename a note                                            |
 | `:move PATH` or `:move NUMBER`               | Move into an existing folder                                      |
-| `:folder-open PATH` or `:folder-open NUMBER` | Open / select an existing folder                                  |
-| `:folder-all`, `:search TEXT`                | Show all notes / search across folders                            |
-| `:folder-close`                              | Close active folder and pause its sync on this device; keep files |
-| `:folder-up`, `:folder-down`                 | Reorder the highlighted folder                                    |
-| `:pin`, `:folder-color #rrggbb`              | Toggle current note pin / set active folder color                 |
-| `:folder-color preset-0` through `preset-11` | Use a built-in folder color                                       |
+| `:sync`                                      | Open the sync and folder management window                         |
+| `:search TEXT`                               | Search across opened folders                                      |
+| `:pin`                                       | Toggle the current note's pin                                     |
 | `:delete`                                    | Delete current note after typing `yes` and Enter                  |
 | `:replace 'OLD' 'NEW'`                       | Undoable replacement of all literal matches                       |
-| `:edit`                                      | Save and launch an external editor                                |
-| `:refresh`, `:reload`                        | Rescan notes / reload a clean current note                        |
+| `:refresh`                                   | Rescan folders and reload the current note if clean               |
 | `:saveas PATH`                               | Save pending text into a new file, never overwrite                |
-| `:reload!`                                   | Explicitly discard edits and load the disk version                |
+| `:refresh!`                                   | Discard current edits and rescan                |
 | `:set number`, `:set nonumber`               | TUI-only line-number preference                                   |
 | `:set folder-width N`                        | TUI-only folder width, 7–30 terminal cells                        |
 | `:set note-width N` or `auto`                | TUI-only note width, 10–80 cells, or automatic sizing             |
@@ -209,29 +198,21 @@ they return a replacement hint without performing any action.
 | `:set nvim-config clean/user`                | Choose Neovim defaults or personal config/plugins                 |
 | `:path`                                      | Show the full highlighted folder/current note path                |
 
-Paths after `:folder-open`, `:move`, `:rename`, and `:saveas` can contain spaces without
+Paths after `:move`, `:rename`, and `:saveas` can contain spaces without
 quotes. `:replace` arguments use shell-style quotes. Moves and renames resolve
 filename collisions without overwriting another note. Deletion permanently
 removes the file, rather than using a desktop trash service.
-
-**External editing:** `$VISUAL` takes precedence over `$EDITOR`; default `vi` on
-Unix or `notepad` on Windows. Editor arguments are parsed without running a shell;
-the note path is passed as a separate argument. Use forward slashes in quoted
-Windows editor paths, for example `"C:/Program Files/Editor/editor.exe" --wait`.
-Configure graphical editors to wait for their document to close. The terminal
-is restored before launching the editor and reinitialized afterwards. A successful
-editor exit reloads the note; after a failed exit, use `:reload` explicitly.
-External editing and the optional embedded Neovim backend need another program
-installed; built-in editing remains self-contained.
 
 ## Shared data and safety
 
 ### Device-code sign-in (including SSH)
 
-For a new client, run `:sync-configure https://YOUR_SYNC_SERVER`. Review the displayed
-server and advertised identity-provider URLs, then type `yes` to trust the issuer.
-PageUp/PageDown scroll long trust details; Esc rejects without saving. Discovery
-runs without blocking editing; `:sync-discovery-cancel` discards its result.
+Open `:sync`, select **Server URL**, enter your HTTPS sync server, and choose
+**Save Sync Configuration**. Review the server and identity-provider URLs, then
+type `yes` to trust the issuer. Use PageUp/PageDown to scroll the trust details.
+Esc rejects the issuer. During discovery, **Cancel Operation** or Esc discards
+the pending result. To review discovery for a saved profile, open **Server URL**,
+confirm the URL with Enter, and save again.
 
 Existing legacy profiles remain usable without resetting accounts or vaults.
 New setup accepts only the HTTPS server URL; manual issuer/client/scopes arguments
@@ -242,13 +223,13 @@ setup. Existing journal-bound identities require a separate profile and notes
 directory, not an issuer/account migration. Non-interactive shared-client calls
 reject unconfirmed changes. See [configuration ownership and precedence](encrypted-sync.md#configuration-ownership-and-precedence).
 
-`:login-start` uses OAuth Device Authorization (RFC 8628), not a browser on the TUI host.
-It shows an HTTPS verification URL and a short-lived user code. Open that URL on
-another trusted device, enter the code, and approve the sign-in you started.
-`:login-show` displays the full URL/code; Esc closes that view without cancelling.
-Use `:login-cancel` or Ctrl-C to cancel. Editing and local autosave continue while
-authorization is pending. Codes disappear on cancellation, completion, denial or
-expiry; expiry never silently starts a new authorization request.
+Choose **Sign In with Device Code** for OAuth Device Authorization (RFC 8628).
+Open the displayed HTTPS verification URL on another trusted device, enter the
+short-lived code, and approve the sign-in you started. Esc returns to Encrypted
+Sync, where **Show Verification URL and Code** reopens the instructions. Use
+**Cancel Operation** or Ctrl-C to cancel. You can close the window and continue
+editing while authorization is pending. Codes disappear on cancellation,
+completion, denial, or expiry.
 
 For example, allocate a terminal when connecting remotely:
 
@@ -260,8 +241,8 @@ Configure the public native client to allow the **Device Authorization** grant
 (`urn:ietf:params:oauth:grant-type:device_code`), plus Refresh Token for
 `offline_access`. Keep the same issuer, client ID and API-audience scopes. No client
 secret, callback listener, forwarded port or browser installation is needed on the
-SSH host. `:login-browser` remains available for explicit local browser/PKCE login;
-GTK's Sign In continues using browser/PKCE. An issuer without a discovered device
+SSH host. Choose **Sign In with Local Browser** for browser/PKCE sign-in on
+the TUI host. GTK's Sign In uses browser/PKCE. An issuer without a discovered device
 authorization endpoint produces an actionable error, not a browser fallback.
 
 SSH sessions (detected by `SSH_CONNECTION`/`SSH_TTY`) and Linux terminals without
@@ -273,38 +254,43 @@ In a graphical session, Tab in the masked create/unlock/change-passphrase prompt
 toggles **Remember password in keyring** (off by default). Remembered passwords
 use Secret Service on Linux, visible in Seahorse. Anyone with access to your
 unlocked keyring can unlock sync. Subsequent launches restore login, unlock the
-vault, and sync automatically. `:vault-lock` pauses auto-unlock until the next launch;
-`:login-sign-out` removes both the saved login and password. SSH/headless sessions do not
+vault, and sync automatically. **Lock Vault** pauses auto-unlock until the next launch.
+**Sign Out** removes both the saved login and password. SSH/headless sessions do not
 offer this option. See [remembered credentials](encrypted-sync.md#user-flow).
 
-Device login authenticates the account only. Unlock separately with `:vault-unlock` and
-the masked vault passphrase; **never enter that passphrase on the provider's
-verification page**. The SSH host must be trusted: it holds the plaintext working
+After approving device sign-in, choose **Unlock Vault** and enter your
+passphrase in the masked terminal prompt. **Never enter that passphrase on the
+provider's verification page.** The SSH host must be trusted: it holds the plaintext working
 files and the vault key in memory after unlock. Cancellation stops client polling,
 not the provider's open approval page. An in-flight HTTPS call may take up to its
 timeout to finish. If approval/identity validation has already committed, the UI
-says cancellation is too late; use `:login-sign-out` to clear that session instead.
+says cancellation is too late. Choose **Sign Out** to clear that session.
 
-Optional encrypted synchronization is available through `:sync-configure`,
-`:login-start`, `:vault-unlock`, `:sync`, and `:sync-status`. Use `:vault-create` for the first
-device and save its recovery key. `:vault-lock` clears the memory-only vault key;
-`:login-sign-out` also removes secure-stored credentials. Local files remain plaintext.
-See [encrypted sync](encrypted-sync.md) for setup, threat boundaries, and limitations.
+Choose **Create Encrypted Vault** on the first device and save the recovery key.
+Once the vault is unlocked, choose **Sync Now** or check **Refresh Status**.
+The sync window and terminal status bar show the current phase while a run is
+active. The sync window also shows the time, duration, and revision counts of
+the last successful run during this TUI session.
+Local files remain plaintext. See [encrypted sync](encrypted-sync.md) for setup
+and limitations.
 
-Use **`:sync-folders`** to select collections interactively: arrows/`j`/`k` move,
-Space or a mouse click toggles a checkbox, Enter saves all selections, and Esc
-(or Ctrl-C) cancels the selection draft. PageUp/PageDown scroll the
-list; `i` opens full, scrollable name/path/ID details and Esc returns to the list.
+In **Encrypted Sync**, select **Folders** or press Tab. Use arrows or `j`/`k`
+to move, and Space or a mouse click to toggle a folder. Enter saves the whole
+configuration. Tab returns to **Connection & Account** with your draft intact.
+Esc or Ctrl-C closes the window and discards unsaved choices. Use PageUp/PageDown
+to scroll the list and `i` to see the full name, path, and ID.
 Both bookmarked local folders and known remote folders appear. Unselecting keeps
 local and remote notes; selecting a remote-only folder uses its existing mapping
 or the configured download root. Unchecking every folder is supported without
 resetting the vault, journal, or mappings. Automatic sync pauses while this dialog
 is open; saving a stale configuration is rejected instead of overwriting changes
 from another frontend. Editor contents are never replaced by selection changes.
-Closing a folder with `:folder-close` also pauses its sync on this device, so
-automatic sync will not reopen it. Reopening with `:folder-open PATH` does not resume
-sync: explicitly check it again in `:sync-folders`. Server copies, other devices
-and pending edits are unaffected.
+Highlight an opened folder in **Folders** and press **`f`** or click **Local
+folders**. From that menu you can show its notes, close it on this device, change
+its color, or move it in the sidebar. You can also open a folder by path or show
+notes from all opened folders. Local folder actions take effect immediately.
+Closing a folder keeps its files and pauses sync on this device. To resume sync,
+reopen the folder and check it in **Folders**.
 
 For a published folder, **`d` or Delete** opens **Delete from Server** confirmation
 (sign in and unlock first). **Cancel is selected by default**: use Tab/Left/Right
@@ -326,13 +312,12 @@ Esc may close the picker, but **does not cancel a confirmed deletion or undo a
 confirmed resync**. Those operations take effect independently of saving/cancelling
 the selection draft. Automatic sync resumes after the picker closes.
 
-`:sync-folders` replaces the retired direct add/remove/select/unselect commands for
-selection. `:sync-map-folder ID '/absolute/path'` explicitly chooses a device's
-directory; `:sync-download-dir PATH` sets where newly discovered collections are
-created. Empty folders sync too. Legacy assignments that cannot be proven stop
-safely: confirm them with `:sync-map-legacy NOTE_ID FOLDER_ID` (or GTK Configure
-Sync). `:sync-accept-remote FOLDER_ID` acknowledges conflicting remote name/color
-metadata while keeping the local directory. Directory scans remain non-recursive.
+In **Folders**, press `m` on a synced folder to choose its local directory.
+Press `a` to review and accept a conflicting remote name and color. The
+**Connection & Account** section has the default download directory and the
+automatic download setting. When an ambiguous legacy assignment needs review,
+select its row and use Left/Right to choose the destination folder, then save.
+Empty folders sync too. Directory scans remain non-recursive.
 
 Notes, bookmarks, pins, folder colors, and language overrides share the desktop
 format. TUI preferences live in `tui.json` alongside the selected settings file;
@@ -343,14 +328,16 @@ save any pending text first.
 
 Both frontends check note contents before autosaving. If another client changed
 the file, the save is blocked, pending text remains in memory, and TUI autosave
-pauses. Use `:saveas PATH` for a separate copy or `:reload!` to discard your edits
+pauses. Use `:saveas PATH` for a separate copy or `:refresh!` to discard your edits
 explicitly. Cooperating Paper Trail writers use advisory lockfiles beneath
 `.papertrail-locks/`; those directories are not notes. Unrelated editors do not
 honor these locks: content checks detect existing changes, but cannot prevent an
 external write racing the final filesystem operation. Avoid editing the same
 note simultaneously in unrelated programs.
 
-Autosave runs after 350 ms of inactivity. Quit normally before closing a terminal.
+Autosave runs after 350 ms of inactivity and updates the saved note in the list.
+Use `:refresh` to rescan for files changed outside Paper Trail. Quit normally before
+closing a terminal.
 On a terminal error or Unix termination signal, terminal state is restored and
 pending text is saved if possible. If a save fails, the TUI attempts a separate
 recovery file under the platform's local data directory, `paper-trail/recovery/`,
@@ -365,7 +352,7 @@ cargo test --locked -p papertrail-core -p papertrail-storage -p papertrail-tui
 cargo build --release --locked --bin paper-trail-tui
 ```
 
-Building the TUI requires Rust 1.88 or newer. Its dependency graph excludes
+Building the TUI requires Rust 1.89 or newer. Its dependency graph excludes
 GTK/GLib. The six-target CI matrix builds,
 tests, verifies linkage, and packages:
 

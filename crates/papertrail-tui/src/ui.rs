@@ -9,6 +9,8 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+pub(crate) const NOTE_ROW_HEIGHT: usize = 2;
+
 pub const KEYS: &str = r#"PAPER TRAIL — TERMINAL HELP
 
 H/L or Tab/Shift-Tab   Switch panes (H/L type normally in insert mode)
@@ -34,23 +36,19 @@ u / Ctrl-R            Undo / redo (including replacement)
 / text, n / N         Literal find, next / previous match
 
 NOTES & FILES (: opens the prompt; Enter executes)
-:w  :q  :wq           Save / save-and-quit; :q! explicitly discards
+:w / :q               Save / save and quit; :q! discards edits and quits
 :new [NAME]           Create note; :rename NAME; :move PATH or NUMBER
 :pin                  Toggle pin on the current note
 :delete               Type yes and Enter to confirm
 :search TEXT          Search filename/title/full content across folders
 :replace 'OLD' 'NEW'   Replace all literal matches (undoable)
-:edit                 Save, suspend TUI, launch $VISUAL / $EDITOR
-:refresh / :reload    Rescan notes / reload current note
+:refresh              Rescan folders and reload the current note if clean
 :saveas PATH          Save edits to a new file (never overwrites)
-:reload!              Explicitly discard edits and load disk version
+:refresh!             Discard current edits and rescan
 
 FOLDERS
-:folder-open PATH     Open/select existing directory (or use its NUMBER)
-:folder-close         Close active folder; keep files and pause its sync
-:folder-all           Show notes from all opened folders
-:folder-up / :folder-down  Reorder highlighted folder
-:folder-color COLOR   preset-0 through preset-11, or #rrggbb
+Sidebar All          Show notes from all opened folders
+:sync → Folders → f  Open, close, color, and reorder local folders
 
 EDITOR & DISPLAY
 :set number           Or :set nonumber (TUI-only preference)
@@ -59,43 +57,21 @@ EDITOR & DISPLAY
 :set editor neovim    Real Neovim embedded in the editor pane (nvim 0.9+)
 :set editor builtin   Return to the built-in editor
 :set nvim-config clean/user  Isolated defaults / your normal config/plugins
-F2                    Paper Trail command prompt (also from Neovim)
+F1 / F2               Paper Trail help / command prompt, including in Neovim
 F6 / Shift-F6         Next/previous pane; Neovim keeps Tab, H/L and :
 :path                 Show the full highlighted folder/current note path
 
-SIGN-IN
-:login-start         Device code sign-in (works over SSH)
-:login-show          Show the full verification URL/code
-:login-cancel        Cancel pending device sign-in (or Ctrl-C)
-:login-browser       Optional browser/PKCE login on this machine
-:login-sign-out      Clear credentials and lock the vault; keep local files
-
-VAULT
-:vault-unlock         Unlock with a masked passphrase prompt
-:vault-lock           Clear the vault key; files stay plaintext
-:vault-create         Create vault; save and confirm recovery key
-:vault-recover        Unlock using recovery key
-:vault-change-passphrase  Rewrap vault; save replacement recovery key
-
 SYNC
-:sync-configure URL   Discover authentication for an HTTPS sync server
-:sync-discovery-cancel  Cancel authentication discovery
-:sync                 Sync selected folders (sign in and unlock first)
-:sync-status          Show synchronization status
-:sync-folders         Space/click toggles; Enter saves; d deletes with confirmation
-                      s syncs a retained local-only folder as new (with confirmation)
-:sync-map-folder ID PATH / :sync-download-dir PATH  Device-local directories
-:sync-auto-download on|off  Download newly discovered remote folders
-:sync-map-legacy NOTE_ID FOLDER_ID  Confirm an ambiguous legacy assignment
-:sync-accept-remote ID Accept remote name/color; keep local directory
+:sync                 Server setup, sign-in, vault, sync status, and folders
+                      Tab switches between Connection & Account and Folders
 Tab / Shift-Tab       Complete commands/options/paths while : prompt is open
 
-Paths after :folder-open, :move, :rename, :saveas may contain spaces
+Paths after :move, :rename, :saveas may contain spaces
 without quotes; :replace uses shell-style quoted arguments.
 Autosave runs 350 ms after editing. Failed saves prevent preview switches.
 On conflict, edits remain in memory and autosave pauses; :saveas preserves
 a separate copy. Quit normally before closing your terminal.
-External changes are checked on save; :reload refreshes a clean note.
+External changes are checked on save. :refresh reads changes from disk.
 
 Arrows / PgUp / PgDn / mouse wheel scroll help. Esc closes."#;
 
@@ -148,8 +124,9 @@ fn ellipsize(text: &str, width: usize) -> String {
 
 pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    if let Some(picker) = &mut app.sync_folders {
+    if let Some(picker) = &mut app.sync_settings {
         picker.area = Rect::default();
+        picker.local_button = Rect::default();
     }
     if area.width < 55 || area.height < 10 {
         app.panes = [Rect::default(); 3];
@@ -161,7 +138,12 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         );
         return;
     }
-    let login_height = if app.device_prompt.is_some() { 5 } else { 0 };
+    let login_height =
+        if app.device_prompt.is_some() && (app.sync_settings.is_none() || area.height >= 16) {
+            5
+        } else {
+            0
+        };
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(3), Constraint::Length(2 + login_height)])
@@ -177,84 +159,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         app.focus = Focus::Notes;
     }
     render_folders(frame, app, columns[0]);
-    let notes: Vec<ListItem> = app
-        .notes
-        .iter()
-        .enumerate()
-        .map(|(index, note)| {
-            let color = folder_color(
-                note.path
-                    .parent()
-                    .and_then(|path| app.settings.folder_colors.get(path))
-                    .map(String::as_str)
-                    .unwrap_or("preset-0"),
-            );
-            let selected = app.focus == Focus::Notes && app.note_index == index;
-            let style = if selected {
-                selection_style(color)
-            } else {
-                Style::default()
-            };
-            let accent = if selected {
-                style.fg.unwrap_or(color)
-            } else {
-                color
-            };
-            let pin = if app.settings.pinned_notes.contains(&note.path) {
-                " *"
-            } else {
-                ""
-            };
-            let opened = if app
-                .session
-                .current
-                .as_ref()
-                .is_some_and(|n| n.path == note.path)
-            {
-                " ●"
-            } else {
-                ""
-            };
-            ListItem::new(vec![
-                Line::from(Span::styled(
-                    format!("{}{opened}{pin}", note.title),
-                    Style::default().fg(accent),
-                )),
-                Line::from(Span::styled(
-                    note.path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    Style::default().fg(if selected { accent } else { Color::DarkGray }),
-                )),
-            ])
-            .style(style)
-        })
-        .collect();
-    app.note_state.select(if notes.is_empty() {
-        None
-    } else {
-        Some(app.note_index)
-    });
-    let title = format!(
-        "{} notes{}",
-        app.notes.len(),
-        if !app.query.is_empty() {
-            format!(" /{}", app.query)
-        } else if app.all {
-            " · All".into()
-        } else {
-            String::new()
-        }
-    );
-    frame.render_stateful_widget(
-        List::new(notes)
-            .block(block(title, app.focus == Focus::Notes))
-            .highlight_style(Style::default().add_modifier(Modifier::BOLD)),
-        columns[1],
-        &mut app.note_state,
-    );
+    render_notes(frame, app, columns[1]);
     let title = app
         .session
         .current
@@ -343,15 +248,45 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             PromptKind::ChangePassphrase => "New strong vault passphrase (16+ characters): ",
             PromptKind::ConfirmRecovery => "Saved the recovery key? Type yes: ",
             PromptKind::ConfirmIssuer => "Trust the displayed identity provider? Type yes: ",
+            PromptKind::SyncServer => "HTTPS server URL: ",
+            PromptKind::SyncDownloadDirectory => "Download directory: ",
+            PromptKind::SyncFolderPath => "Local directory for folder: ",
+            PromptKind::OpenLocalFolder => "Folder path or sidebar number: ",
+            PromptKind::LocalFolderColor => "Folder color (preset or #rrggbb): ",
         };
         let text = if prompt.kind.secret() {
             "•".repeat(prompt.text.chars().count())
         } else {
             prompt.text.clone()
         };
-        format!("{prefix}{text}")
+        let input = format!("{prefix}{text}");
+        if matches!(
+            prompt.kind,
+            PromptKind::SyncServer
+                | PromptKind::SyncDownloadDirectory
+                | PromptKind::SyncFolderPath
+                | PromptKind::OpenLocalFolder
+                | PromptKind::LocalFolderColor
+        ) && input.width() > usize::from(area.width)
+        {
+            let tail: String = text
+                .chars()
+                .rev()
+                .scan(prefix.width() + 1, |used, ch| {
+                    *used += ch.width().unwrap_or(0);
+                    (*used <= usize::from(area.width)).then_some(ch)
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            format!("{prefix}…{tail}")
+        } else {
+            input
+        }
     } else {
-        app.status.clone()
+        app.sync_progress_message()
+            .unwrap_or_else(|| app.status.clone())
     };
     let footer = Layout::vertical([
         Constraint::Length(login_height),
@@ -359,20 +294,20 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .split(vertical[1]);
-    if let Some(prompt) = &app.device_prompt {
+    if let Some(prompt) = app.device_prompt.as_ref().filter(|_| login_height > 0) {
         let uri = if prompt.verification_uri.width() > area.width.saturating_sub(4) as usize {
-            "Use :login-show for the full verification URL"
+            "Open :sync to see the full verification URL"
         } else {
             &prompt.verification_uri
         };
         frame.render_widget(
             Paragraph::new(format!(
-                "{uri}\nCode: {} · expires in {}s\nKeep editing · Ctrl-C or :login-cancel cancels",
+                "{uri}\nCode: {} · expires in {}s\nKeep editing · Ctrl-C cancels sign-in",
                 prompt.user_code.as_str(),
                 prompt.seconds_left()
             ))
             .wrap(Wrap { trim: false })
-            .block(Block::bordered().title("Sign in on another device · :login-show")),
+            .block(Block::bordered().title("Sign in on another device · :sync for details")),
             footer[0],
         );
     }
@@ -394,11 +329,35 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     } else if app.focus == Focus::Editor && app.editor.mode == crate::editor::Mode::Insert {
         "Tab panes"
     } else {
-        "H/L/Tab · ? help"
+        "H/L/Tab · F1 help"
     };
     let hints = if let Some(prompt) = &app.prompt {
         if prompt.kind == PromptKind::Command {
             "COMMAND · Tab/Shift-Tab complete · Enter run · Esc cancel".into()
+        } else if matches!(
+            prompt.kind,
+            PromptKind::SyncServer
+                | PromptKind::SyncDownloadDirectory
+                | PromptKind::SyncFolderPath
+                | PromptKind::OpenLocalFolder
+                | PromptKind::LocalFolderColor
+        ) {
+            let action = if matches!(
+                prompt.kind,
+                PromptKind::OpenLocalFolder | PromptKind::LocalFolderColor
+            ) {
+                "Enter apply"
+            } else {
+                "Enter apply to draft"
+            };
+            if matches!(
+                prompt.kind,
+                PromptKind::OpenLocalFolder | PromptKind::LocalFolderColor
+            ) {
+                format!("{action} · Tab complete · Ctrl-U clear · Esc back")
+            } else {
+                format!("{action} · Ctrl-U clear · Esc back")
+            }
         } else if let Some(remember) = prompt.remember {
             format!(
                 "Tab: [{}] Remember password in keyring (auto-sync) · Enter confirm · Esc cancel",
@@ -416,49 +375,6 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         Paragraph::new(hints).style(Style::default().fg(Color::DarkGray)),
         footer[2],
     );
-    if let Some(prompt) = app.prompt.as_ref().filter(|p| p.completion.active) {
-        let completion = &prompt.completion;
-        let rows = completion.items.len().clamp(1, 5) as u16;
-        let height = (rows + 2).min(vertical[0].height);
-        let popup = Rect::new(
-            area.x,
-            vertical[0].bottom().saturating_sub(height),
-            area.width,
-            height,
-        );
-        frame.render_widget(Clear, popup);
-        let border = Block::bordered().title(format!(
-            "Complete · Tab/Shift-Tab cycle · Enter runs · {} matches",
-            completion.items.len()
-        ));
-        if completion.items.is_empty() {
-            frame.render_widget(
-                Paragraph::new(
-                    completion
-                        .message
-                        .as_deref()
-                        .unwrap_or("No matches · edit the prefix or Esc to cancel"),
-                )
-                .block(border),
-                popup,
-            );
-        } else {
-            let items: Vec<_> = completion
-                .items
-                .iter()
-                .map(|s| ListItem::new(format!(":{s}")))
-                .collect();
-            let mut state = ListState::default().with_selected(completion.selected);
-            frame.render_stateful_widget(
-                List::new(items)
-                    .block(border)
-                    .highlight_symbol("› ")
-                    .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
-                popup,
-                &mut state,
-            );
-        }
-    }
     if let Some(key) = &app.recovery_key {
         let popup = Rect::new(
             area.x + 1,
@@ -501,7 +417,58 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             frame.render_widget(Paragraph::new(format!("Open this HTTPS URL in a browser on any trusted device:\n\n{}\n\nEnter this user code:\n\n{}\n\nExpires in {} seconds. Approve only the sign-in you started.\n\nNo browser or forwarded port is needed on this SSH host. Vault unlock is a separate step. The SSH host must be trusted with your notes.\n\nEsc / Enter closes this view; Ctrl-C cancels sign-in.",prompt.verification_uri,prompt.user_code.as_str(),prompt.seconds_left())).wrap(Wrap {trim:false}).scroll((app.help_scroll,0)).block(Block::bordered().title("Device Sign-In · ↑↓/PgUp/PgDn scroll")),popup);
         }
     }
-    render_sync_folders(frame, app, vertical[0]);
+    if app.pending_auth.is_none() && app.recovery_key.is_none() && !app.device_details {
+        render_sync_settings(frame, app, vertical[0]);
+    }
+    if let Some(prompt) = app.prompt.as_ref().filter(|p| p.completion.active) {
+        let completion = &prompt.completion;
+        let rows = completion.items.len().clamp(1, 5) as u16;
+        let height = (rows + 2).min(vertical[0].height);
+        let popup = Rect::new(
+            area.x,
+            vertical[0].bottom().saturating_sub(height),
+            area.width,
+            height,
+        );
+        frame.render_widget(Clear, popup);
+        let border = Block::bordered().title(format!(
+            "Complete · Tab/Shift-Tab cycle · Enter runs · {} matches",
+            completion.items.len()
+        ));
+        if completion.items.is_empty() {
+            frame.render_widget(
+                Paragraph::new(
+                    completion
+                        .message
+                        .as_deref()
+                        .unwrap_or("No matches · edit the prefix or Esc to cancel"),
+                )
+                .block(border),
+                popup,
+            );
+        } else {
+            let items: Vec<_> = completion
+                .items
+                .iter()
+                .map(|value| {
+                    if prompt.kind == PromptKind::Command {
+                        ListItem::new(format!(":{value}"))
+                    } else {
+                        ListItem::new(value.as_str())
+                    }
+                })
+                .collect();
+            let mut state = ListState::default().with_selected(completion.selected);
+            frame.render_stateful_widget(
+                List::new(items)
+                    .block(border)
+                    .highlight_symbol("› ")
+                    .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+                popup,
+                &mut state,
+            );
+        }
+    }
 }
 
 pub(crate) fn folder_color(token: &str) -> Color {
@@ -596,15 +563,245 @@ fn render_folders(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
-fn render_sync_folders(frame: &mut Frame, app: &mut App, area: Rect) {
-    let Some(picker) = &mut app.sync_folders else {
+fn render_notes(frame: &mut Frame, app: &mut App, area: Rect) {
+    let title = format!(
+        "{} notes{}",
+        app.notes.len(),
+        if !app.query.is_empty() {
+            format!(" /{}", app.query)
+        } else if app.all {
+            " · All".into()
+        } else {
+            String::new()
+        }
+    );
+    let border = block(title, app.focus == Focus::Notes);
+    let capacity = usize::from(border.inner(area).height) / NOTE_ROW_HEIGHT;
+    let selected = (!app.notes.is_empty()).then(|| app.note_index.min(app.notes.len() - 1));
+    app.note_state.select(selected);
+    let offset = selected.map_or(0, |index| {
+        // Keep the selected two-line row in view and export the same global
+        // offset for mouse hit testing.
+        app.note_state
+            .offset()
+            .clamp(index.saturating_sub(capacity.saturating_sub(1)), index)
+    });
+    *app.note_state.offset_mut() = offset;
+    let end = (offset + capacity).min(app.notes.len());
+    let mut visible = ListState::default().with_selected(
+        selected
+            .filter(|_| capacity > 0)
+            .map(|index| index - offset),
+    );
+    let notes = app.notes[offset..end]
+        .iter()
+        .enumerate()
+        .map(|(row, note)| {
+            let index = offset + row;
+            let color = folder_color(
+                note.path
+                    .parent()
+                    .and_then(|path| app.settings.folder_colors.get(path))
+                    .map(String::as_str)
+                    .unwrap_or("preset-0"),
+            );
+            let selected = app.focus == Focus::Notes && app.note_index == index;
+            let style = if selected {
+                selection_style(color)
+            } else {
+                Style::default()
+            };
+            let accent = if selected {
+                style.fg.unwrap_or(color)
+            } else {
+                color
+            };
+            let pin = if app.settings.pinned_notes.contains(&note.path) {
+                " *"
+            } else {
+                ""
+            };
+            let opened = if app
+                .session
+                .current
+                .as_ref()
+                .is_some_and(|n| n.path == note.path)
+            {
+                " ●"
+            } else {
+                ""
+            };
+            ListItem::new(vec![
+                Line::from(Span::styled(
+                    format!("{}{opened}{pin}", note.title),
+                    Style::default().fg(accent),
+                )),
+                Line::from(Span::styled(
+                    note.path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    Style::default().fg(if selected { accent } else { Color::DarkGray }),
+                )),
+            ])
+            .style(style)
+        });
+    frame.render_stateful_widget(
+        List::new(notes)
+            .block(border)
+            .highlight_style(Style::default().add_modifier(Modifier::BOLD)),
+        area,
+        &mut visible,
+    );
+}
+
+fn render_sync_settings(frame: &mut Frame, app: &mut App, area: Rect) {
+    let Some(picker) = &app.sync_settings else {
+        return;
+    };
+    if picker.show_folders {
+        render_sync_folder_list(frame, app, area);
+        return;
+    }
+    let rows = app.sync_settings_rows(picker);
+    let account = if !app.sync.configured() {
+        "Enter your server URL and save to get started."
+    } else if !app.sync.signed_in() {
+        "Signed out"
+    } else if app.sync_unlocked {
+        "Signed in · Vault unlocked"
+    } else {
+        "Signed in · Vault locked"
+    };
+    let progress = app.sync_progress_message();
+    let status = progress
+        .as_deref()
+        .or(picker.message.as_deref())
+        .unwrap_or(&app.sync_status);
+    let last_sync = app.last_successful_sync.as_ref().map(|summary| {
+        let counts = &summary.counts;
+        [
+            format!(
+                "Last successful sync · {} · {:.2}s",
+                summary.finished_at.format("%Y-%m-%d %H:%M:%S"),
+                summary.duration.as_secs_f64()
+            ),
+            format!(
+                "{} sent · {} received · {} upload conflicts · {} deferred",
+                counts.uploaded, counts.received, counts.conflicts, counts.deferred
+            ),
+        ]
+    });
+    let popup = area.inner(ratatui::layout::Margin::new(1, 0));
+    frame.render_widget(Clear, popup);
+    let block = Block::bordered().title("Encrypted Sync · Connection & Account");
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let summary_height = last_sync.as_ref().map_or(0, |lines| {
+        if inner.height >= 8 && lines[1].width() > usize::from(inner.width) {
+            3
+        } else {
+            2
+        }
+    });
+    let footer_height = if inner.height < 8 { 1 } else { 2 };
+    let parts = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(summary_height),
+        Constraint::Min(1),
+        Constraint::Length(if status.is_empty() { 0 } else { footer_height }),
+        Constraint::Length(footer_height),
+    ])
+    .split(inner);
+    frame.render_widget(Paragraph::new(account), parts[0]);
+    if let Some(lines) = last_sync {
+        frame.render_widget(
+            Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
+                .wrap(Wrap { trim: true }),
+            parts[1],
+        );
+    }
+    frame.render_widget(Paragraph::new(status).wrap(Wrap { trim: false }), parts[3]);
+    let selected = picker.form.selected().unwrap_or(0).min(rows.len() - 1);
+    let controls = if matches!(rows[selected].0, crate::sync_settings::Setting::Legacy(_)) {
+        "↑↓ move · ←/→ choose folder · Tab folders · Esc close"
+    } else {
+        "↑↓ move · Enter select · Tab folders · Esc close"
+    };
+    frame.render_widget(
+        Paragraph::new(controls).wrap(Wrap { trim: false }),
+        parts[4],
+    );
+    let picker = app.sync_settings.as_mut().unwrap();
+    picker.area = parts[2];
+    picker.form.select(Some(selected));
+    frame.render_stateful_widget(
+        List::new(rows.into_iter().map(|(_, label)| ListItem::new(label)))
+            .highlight_symbol("› ")
+            .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+        parts[2],
+        &mut picker.form,
+    );
+}
+
+fn render_sync_folder_list(frame: &mut Frame, app: &mut App, area: Rect) {
+    let local_actions = app
+        .sync_settings
+        .as_ref()
+        .filter(|picker| picker.local_menu.is_some())
+        .map(|picker| {
+            (
+                app.local_folder_actions(picker),
+                picker
+                    .local_bookmark(&app.settings)
+                    .map(|index| app.settings.folder_name(&app.settings.note_folders[index])),
+            )
+        });
+    let Some(picker) = &mut app.sync_settings else {
         return;
     };
     let popup = area.inner(ratatui::layout::Margin::new(1, 0));
     frame.render_widget(Clear, popup);
-    let block = Block::bordered().title("Sync folders · unchecking does not delete notes");
+    let title = if local_actions.is_some() {
+        "Encrypted Sync · Local Folders"
+    } else {
+        "Encrypted Sync · Folders"
+    };
+    let block = Block::bordered().title(title);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
+    if let Some((actions, folder)) = local_actions {
+        let parts = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(if picker.message.is_some() { 1 } else { 0 }),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+        let folder = folder
+            .as_deref()
+            .unwrap_or("Select an opened folder for folder-specific actions");
+        frame.render_widget(Paragraph::new(folder), parts[0]);
+        picker.area = parts[1];
+        let menu = picker.local_menu.as_mut().unwrap();
+        menu.select(Some(menu.selected().unwrap_or(0).min(actions.len() - 1)));
+        frame.render_stateful_widget(
+            List::new(actions.into_iter().map(|(_, label)| ListItem::new(label)))
+                .highlight_symbol("› ")
+                .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+            parts[1],
+            menu,
+        );
+        if let Some(message) = &picker.message {
+            frame.render_widget(Paragraph::new(message.as_str()), parts[2]);
+        }
+        frame.render_widget(
+            Paragraph::new("↑↓ move · Enter select · Esc back"),
+            parts[3],
+        );
+        return;
+    }
     if let Some(confirm) = &picker.confirmation {
         let parts = Layout::vertical([
             Constraint::Min(1),
@@ -612,10 +809,23 @@ fn render_sync_folders(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(2),
         ])
         .split(inner);
-        let text = if confirm.resync {
-            format!("Sync “{}” as a new folder?\n\nUploads retained local notes with fresh folder and note identities. Deleted history will not be restored. Other devices may download a separate copy.", confirm.name)
-        } else {
-            format!("Delete “{}” from the server?\n\nPermanently deletes this folder’s synced notes and revision history. Local files and offline edits on all devices are kept.\n\nOther devices stop syncing the folder when they next connect. It will not be uploaded again automatically.\n\nServer backups are managed separately by the server operator.", confirm.name)
+        use crate::sync_settings::FolderOperation;
+        let (text, action, color) = match confirm.operation {
+            FolderOperation::Resync => (
+                format!("Sync “{}” as a new folder?\n\nUploads retained local notes with fresh folder and note identities. Deleted history will not be restored. Other devices may download a separate copy.", confirm.name),
+                " Sync as New Folder ",
+                Color::Blue,
+            ),
+            FolderOperation::Delete => (
+                format!("Delete “{}” from the server?\n\nPermanently deletes this folder’s synced notes and revision history. Local files and offline edits on all devices are kept.\n\nOther devices stop syncing the folder when they next connect. It will not be uploaded again automatically.\n\nServer backups are managed separately by the server operator.", confirm.name),
+                " Delete from Server ",
+                Color::Red,
+            ),
+            FolderOperation::AcceptRemote => (
+                format!("Use the remote name “{}” and color on the next sync?\n\nLocal directories and notes are kept.\n\nFolder ID: {}", confirm.name, confirm.id),
+                " Use Remote Name and Color ",
+                Color::Blue,
+            ),
         };
         frame.render_widget(
             Paragraph::new(text)
@@ -629,30 +839,15 @@ fn render_sync_folders(frame: &mut Frame, app: &mut App, area: Rect) {
             Style::default()
         };
         let accept = if confirm.accept {
-            Style::default().fg(Color::White).bg(if confirm.resync {
-                Color::Blue
-            } else {
-                Color::Red
-            })
+            Style::default().fg(Color::White).bg(color)
         } else {
-            Style::default().fg(if confirm.resync {
-                Color::Cyan
-            } else {
-                Color::Red
-            })
+            Style::default().fg(color)
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(" Cancel ", cancel),
                 Span::raw("  "),
-                Span::styled(
-                    if confirm.resync {
-                        " Sync as New Folder "
-                    } else {
-                        " Delete from Server "
-                    },
-                    accept,
-                ),
+                Span::styled(action, accept),
             ])),
             parts[1],
         );
@@ -753,15 +948,18 @@ fn render_sync_folders(frame: &mut Frame, app: &mut App, area: Rect) {
         );
     }
     let footer = if picker.busy {
-        "Deleting from server… Selection/Save paused · Esc closes picker (deletion continues)"
+        "Deleting from server… · Esc closes settings"
     } else if picker
         .state
         .selected()
         .is_some_and(|i| picker.local_only(i))
     {
-        "s sync as new folder · Enter save · Esc cancel draft · i details"
+        "s sync as new folder · i details\nf Local folders · Enter save · Tab back · Esc close"
     } else {
-        "Space toggle · d delete from server · Enter save · Esc cancel draft · i details"
+        "Space toggle · m map · a remote · d delete · i info\nf Local folders · Enter save · Tab back · Esc close"
     };
+    if !picker.busy && parts[3].height >= 2 {
+        picker.local_button = Rect::new(parts[3].x, parts[3].y + 1, parts[3].width.min(15), 1);
+    }
     frame.render_widget(Paragraph::new(footer).wrap(Wrap { trim: false }), parts[3]);
 }

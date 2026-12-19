@@ -3,12 +3,20 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use papertrail_core::Settings;
 use papertrail_storage::startup::check_notes_folder;
-use papertrail_sync::{control::Service, folders::FolderChoice, same_directory, Config};
+use papertrail_sync::{
+    control::Service,
+    folders::{FolderChoice, LegacyNote},
+    same_directory, Config,
+};
 use ratatui::{
     layout::{Position, Rect},
     widgets::ListState,
 };
-use std::{collections::BTreeSet, fs, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 pub enum Action {
     None,
@@ -16,17 +24,60 @@ pub enum Action {
     Cancel,
     Delete(String),
     Resync(String),
+    AcceptRemote(String),
+    MapFolder,
+    ManageLocal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FolderOperation {
+    Delete,
+    Resync,
+    AcceptRemote,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Server,
+    DownloadDirectory,
+    AutoDownload,
+    Folders,
+    Legacy(usize),
+    Save,
+    SignIn,
+    Browser,
+    SignOut,
+    Unlock,
+    Lock,
+    Create,
+    Recover,
+    ChangePassphrase,
+    Status,
+    SyncNow,
+    DeviceCode,
+    CancelOperation,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalFolderAction {
+    OpenDirectory,
+    Activate,
+    Close,
+    Color,
+    MoveUp,
+    MoveDown,
+    ShowAll,
 }
 
 pub struct Confirmation {
     pub id: String,
     pub name: String,
-    pub resync: bool,
+    pub operation: FolderOperation,
     pub accept: bool,
     pub scroll: u16,
 }
 
-pub struct Picker {
+pub struct SyncSettings {
     pub choices: Vec<FolderChoice>,
     pub confirmation: Option<Confirmation>,
     pub busy: bool,
@@ -38,14 +89,34 @@ pub struct Picker {
     colors: Vec<String>,
     restartable: BTreeSet<String>,
     published: BTreeSet<String>,
-    previous: Config,
+    pub show_folders: bool,
+    pub review_authentication: bool,
+    pub form: ListState,
+    pub local_menu: Option<ListState>,
+    pub local_button: Rect,
+    pub legacy: Vec<LegacyNote>,
+    pub legacy_targets: BTreeMap<String, String>,
+    pub draft: Config,
+    pub previous: Option<Config>,
+    original_choices: Vec<FolderChoice>,
 }
-impl Picker {
+impl SyncSettings {
     pub fn open(service: &Service, settings: &Settings) -> io::Result<Self> {
-        let previous = service
-            .saved_config()?
-            .ok_or_else(|| io::Error::other("Configure Sync first with :sync-configure SERVER"))?;
+        let previous = service.saved_config()?;
+        let mut draft = previous.clone().unwrap_or_else(|| Config {
+            folders: vec![settings.notes_dir.clone()],
+            ..Config::default()
+        });
+        draft.download_dir = draft.download_root().ok();
         let mut choices = service.folder_choices(settings)?;
+        if previous.is_none() {
+            for choice in &mut choices {
+                choice.selected = choice
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| same_directory(path, &settings.notes_dir));
+            }
+        }
         let snapshot = service.snapshot()?;
         let catalog = snapshot
             .as_ref()
@@ -107,7 +178,19 @@ impl Picker {
                 }
             }
         }
+        let mut legacy_targets = BTreeMap::new();
+        if let Some(state) = &snapshot {
+            let catalogs = || state.catalog.iter().chain(&state.catalog_draft);
+            for (id, folder) in catalogs().flat_map(|catalog| &catalog.folders) {
+                if !catalogs().any(|catalog| catalog.deleted_folders.contains(id)) {
+                    legacy_targets
+                        .entry(id.clone())
+                        .or_insert_with(|| folder.name.clone());
+                }
+            }
+        }
         Ok(Self {
+            original_choices: choices.clone(),
             choices,
             restartable,
             published,
@@ -119,6 +202,16 @@ impl Picker {
             details: false,
             details_scroll: 0,
             colors,
+            show_folders: false,
+            review_authentication: false,
+            form: ListState::default().with_selected(Some(0)),
+            local_menu: None,
+            local_button: Rect::default(),
+            legacy: snapshot
+                .map(|state| state.legacy_pending)
+                .unwrap_or_default(),
+            legacy_targets,
+            draft,
             previous,
         })
     }
@@ -138,8 +231,10 @@ impl Picker {
             .is_some_and(|id| self.restartable.contains(id))
     }
     pub fn check_current(&self, service: &Service) -> io::Result<()> {
-        if service.saved_config()?.as_ref() != Some(&self.previous) {
-            return Err(io::Error::other("Sync configuration changed while selecting folders. Esc to cancel, then reopen :sync-folders"));
+        if service.saved_config()? != self.previous {
+            return Err(io::Error::other(
+                "Sync configuration changed. Close and reopen :sync to reload it",
+            ));
         }
         Ok(())
     }
@@ -150,14 +245,49 @@ impl Picker {
         settings: &Settings,
         resynced: bool,
     ) -> io::Result<()> {
-        let restart_path = resynced
+        let path = resynced
             .then(|| {
-                self.state
-                    .selected()
-                    .and_then(|i| self.visible_choices().get(i))
-                    .and_then(|c| c.path.clone())
+                self.selected_choice()
+                    .and_then(|choice| choice.path.clone())
             })
             .flatten();
+        if !resynced {
+            self.check_current(service)?;
+        }
+        self.rebuild(service, settings, path.as_deref())
+    }
+
+    pub fn refresh_local_folders(
+        &mut self,
+        service: &Service,
+        settings: &Settings,
+        selected: Option<&Path>,
+        closed: Option<&Path>,
+    ) -> io::Result<()> {
+        if let Some(path) = closed {
+            // Closing a bookmark also pauses its saved sync selection. Drop
+            // edits touching that directory before rebasing the rest of the draft.
+            for (choice, original) in self.choices.iter_mut().zip(&self.original_choices) {
+                if [&choice.path, &original.path]
+                    .into_iter()
+                    .flatten()
+                    .any(|candidate| same_directory(candidate, path))
+                {
+                    *choice = original.clone();
+                }
+            }
+        } else {
+            self.check_current(service)?;
+        }
+        self.rebuild(service, settings, selected)
+    }
+
+    fn rebuild(
+        &mut self,
+        service: &Service,
+        settings: &Settings,
+        selected: Option<&Path>,
+    ) -> io::Result<()> {
         let mut fresh = Self::open(service, settings)?;
         for choice in &mut fresh.choices {
             if choice
@@ -167,40 +297,66 @@ impl Picker {
             {
                 continue;
             }
-            if let Some(old) = self.choices.iter().find(|old| {
-                (choice.id.is_some() && old.id == choice.id)
-                    || (old.id.is_none()
-                        && old
-                            .path
-                            .as_ref()
-                            .zip(choice.path.as_ref())
-                            .is_some_and(|(a, b)| same_directory(a, b)))
-            }) {
-                choice.selected = old.selected;
+            if let Some((old, original)) =
+                self.choices
+                    .iter()
+                    .zip(&self.original_choices)
+                    .find(|(_, original)| {
+                        (choice.id.is_some() && original.id == choice.id)
+                            || (original.id.is_none()
+                                && original
+                                    .path
+                                    .as_ref()
+                                    .zip(choice.path.as_ref())
+                                    .is_some_and(|(a, b)| same_directory(a, b)))
+                    })
+            {
+                if old.selected != original.selected {
+                    choice.selected = old.selected;
+                }
+                if old.path != original.path {
+                    if let (Some(id), Some(path)) = (&choice.id, &old.path) {
+                        fresh.draft.folder_mappings.insert(id.clone(), path.clone());
+                    }
+                    choice.path.clone_from(&old.path);
+                }
             }
         }
-        if !resynced {
-            fresh.previous = self.previous.clone();
-        }
+        fresh.draft.server.clone_from(&self.draft.server);
+        fresh.draft.auto_download = self.draft.auto_download;
+        fresh
+            .draft
+            .download_dir
+            .clone_from(&self.draft.download_dir);
+        fresh
+            .draft
+            .legacy_note_mappings
+            .clone_from(&self.draft.legacy_note_mappings);
+        fresh.show_folders = self.show_folders;
+        fresh.review_authentication = self.review_authentication;
+        fresh.form = self.form;
+        fresh.local_menu = self.local_menu;
         fresh.state.select(
             self.state
                 .selected()
                 .map(|i| i.min(fresh.visible_choices().len().saturating_sub(1))),
         );
-        if let Some(path) = restart_path {
-            fresh.state.select(
-                fresh
-                    .choices
-                    .iter()
-                    .position(|c| c.path.as_ref().is_some_and(|p| same_directory(p, &path))),
-            );
+        if let Some(index) = selected.and_then(|path| {
+            fresh.original_choices.iter().position(|choice| {
+                choice
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| same_directory(p, path))
+            })
+        }) {
+            fresh.state.select(Some(index));
         }
         fresh.area = self.area;
         fresh.message = self.message.clone();
         *self = fresh;
         Ok(())
     }
-    fn request_operation(&mut self, resync: bool) {
+    fn request_operation(&mut self, operation: FolderOperation) {
         let Some(choice) = self
             .state
             .selected()
@@ -212,23 +368,27 @@ impl Picker {
             self.message = Some("This folder has not been published to the server".into());
             return;
         };
-        if resync && !self.restartable.contains(id) {
+        if operation == FolderOperation::Resync && !self.restartable.contains(id) {
             self.message =
                 Some("This folder already has a sync identity; use Space to select it".into());
             return;
         }
-        if !resync && self.restartable.contains(id) {
+        if operation == FolderOperation::Delete && self.restartable.contains(id) {
             self.message = Some("This folder is local only; use s to Sync as New Folder".into());
             return;
         }
-        if !resync && !self.published.contains(id) {
+        if operation == FolderOperation::Delete && !self.published.contains(id) {
             self.message = Some("This folder has not been published to the server".into());
+            return;
+        }
+        if operation == FolderOperation::AcceptRemote && !choice.conflict {
+            self.message = Some("This folder has no name or color conflict".into());
             return;
         }
         self.confirmation = Some(Confirmation {
             id: id.clone(),
             name: choice.name.clone(),
-            resync,
+            operation,
             accept: false,
             scroll: 0,
         });
@@ -248,7 +408,7 @@ impl Picker {
             .unwrap_or_else(|| {
                 format!(
                     "Automatic download under {}",
-                    self.previous
+                    self.draft
                         .download_root()
                         .map(|root| root.display().to_string())
                         .unwrap_or_default()
@@ -269,7 +429,7 @@ impl Picker {
                 .as_deref()
                 .unwrap_or("Local folder · registered on next sync"),
             if choice.conflict {
-                "\nMetadata conflict: use :sync-accept-remote ID after reviewing the remote name/color."
+                "\nMetadata conflict: press a to review the remote name and color."
             } else {
                 ""
             },
@@ -337,10 +497,10 @@ impl Picker {
                 KeyCode::Enter => {
                     let confirm = self.confirmation.take().unwrap();
                     if confirm.accept {
-                        return if confirm.resync {
-                            Action::Resync(confirm.id)
-                        } else {
-                            Action::Delete(confirm.id)
+                        return match confirm.operation {
+                            FolderOperation::Resync => Action::Resync(confirm.id),
+                            FolderOperation::Delete => Action::Delete(confirm.id),
+                            FolderOperation::AcceptRemote => Action::AcceptRemote(confirm.id),
                         };
                     }
                 }
@@ -374,8 +534,12 @@ impl Picker {
         match key.code {
             KeyCode::Esc => return Action::Cancel,
             KeyCode::Enter => return Action::Save,
-            KeyCode::Char('d') | KeyCode::Delete => self.request_operation(false),
-            KeyCode::Char('s') => self.request_operation(true),
+            KeyCode::Char('d') | KeyCode::Delete => self.request_operation(FolderOperation::Delete),
+            KeyCode::Char('s') => self.request_operation(FolderOperation::Resync),
+            KeyCode::Char('a') => self.request_operation(FolderOperation::AcceptRemote),
+            KeyCode::Char('m') => return Action::MapFolder,
+            KeyCode::Char('f') => return Action::ManageLocal,
+            KeyCode::Tab | KeyCode::BackTab => self.show_folders = false,
             KeyCode::Char(' ') => self.toggle(),
             KeyCode::Char('i') => {
                 self.details = true;
@@ -433,12 +597,71 @@ impl Picker {
             _ => (),
         }
     }
-    pub fn save(&self, service: &Service) -> io::Result<()> {
-        self.check_current(service)?;
-        let mut config = self.previous.clone();
+    pub fn selected_choice(&self) -> Option<&FolderChoice> {
+        self.state
+            .selected()
+            .and_then(|index| self.choices.get(index))
+    }
+
+    pub fn local_bookmark(&self, settings: &Settings) -> Option<usize> {
+        let path = self
+            .original_choices
+            .get(self.state.selected()?)?
+            .path
+            .as_ref()?;
+        settings
+            .note_folders
+            .iter()
+            .position(|bookmark| same_directory(bookmark, path))
+    }
+
+    pub fn map_folder(&mut self, path: PathBuf) -> io::Result<()> {
+        let index = self
+            .state
+            .selected()
+            .filter(|index| !self.local_only(*index));
+        let choice = index
+            .and_then(|index| self.choices.get_mut(index))
+            .filter(|choice| choice.id.is_some())
+            .ok_or_else(|| {
+                io::Error::other("Choose a synced folder to map to a local directory")
+            })?;
+        self.draft
+            .folder_mappings
+            .insert(choice.id.clone().unwrap(), path.clone());
+        choice.path = Some(path);
+        choice.selected = true;
+        Ok(())
+    }
+
+    pub fn has_changes(&self, previous: &Config) -> bool {
+        self.review_authentication
+            || self.draft.server != previous.server
+            || self.draft.auto_download != previous.auto_download
+            || self.draft.download_dir != previous.download_root().ok()
+            || self.draft.folder_mappings != previous.folder_mappings
+            || self.draft.legacy_note_mappings != previous.legacy_note_mappings
+            || self
+                .choices
+                .iter()
+                .zip(&self.original_choices)
+                .any(|(choice, original)| choice.selected != original.selected)
+    }
+
+    pub fn configuration(&self) -> io::Result<Config> {
+        let mut config = self.draft.clone();
+        if !papertrail_sync::https(&config.server) {
+            return Err(io::Error::other("Enter a valid HTTPS sync server URL"));
+        }
         // Keep a valid download-only configuration even if every upload is unchecked.
         config.download_dir = Some(config.download_root()?);
-        for choice in &self.choices {
+        let mut selected_paths = Vec::new();
+        for (choice, original) in self.choices.iter().zip(&self.original_choices) {
+            if choice.path != original.path {
+                if let Some(old) = &original.path {
+                    config.folders.retain(|folder| !same_directory(folder, old));
+                }
+            }
             let selected = choice.selected
                 && !choice
                     .id
@@ -454,26 +677,32 @@ impl Picker {
                 }
             }
             if let Some(path) = &choice.path {
-                if !selected {
+                if selected {
+                    selected_paths.push((path, choice.id.is_none()));
+                } else {
                     config
                         .folders
                         .retain(|folder| !same_directory(folder, path));
-                } else if !config
-                    .folders
-                    .iter()
-                    .any(|folder| same_directory(folder, path))
-                {
-                    let path = if choice.id.is_none() {
-                        let path = fs::canonicalize(path)?;
-                        check_notes_folder(&path)?;
-                        path
-                    } else {
-                        path.clone()
-                    };
-                    config.folders.push(path);
                 }
             }
         }
-        service.configure(config)
+        for (path, is_local) in selected_paths {
+            if config
+                .folders
+                .iter()
+                .any(|folder| same_directory(folder, path))
+            {
+                continue;
+            }
+            let path = if is_local {
+                let path = fs::canonicalize(path)?;
+                check_notes_folder(&path)?;
+                path
+            } else {
+                path.clone()
+            };
+            config.folders.push(path);
+        }
+        Ok(config)
     }
 }

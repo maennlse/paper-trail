@@ -117,9 +117,9 @@ fn device_endpoint(discovery: &Discovery) -> io::Result<&str> {
                 .any(|g| g == "urn:ietf:params:oauth:grant-type:device_code")
         })
     {
-        return Err(io::Error::new(io::ErrorKind::Unsupported,"Issuer does not support Device Authorization. Enable RFC 8628 or use :login-browser locally"));
+        return Err(io::Error::new(io::ErrorKind::Unsupported,"Issuer does not support Device Authorization. Enable RFC 8628 or choose Sign In with Local Browser"));
     }
-    discovery.device_authorization_endpoint.as_deref().filter(|url|crate::https(url)).ok_or_else(||io::Error::new(io::ErrorKind::Unsupported,"Issuer does not advertise a secure device authorization endpoint; use :login-browser locally"))
+    discovery.device_authorization_endpoint.as_deref().filter(|url|crate::https(url)).ok_or_else(||io::Error::new(io::ErrorKind::Unsupported,"Issuer does not advertise a secure device authorization endpoint; choose Sign In with Local Browser"))
 }
 impl Session {
     fn request<C: SyncHttpClient>(

@@ -4,7 +4,7 @@ mod completion;
 mod config;
 mod editor;
 mod neovim;
-mod sync_folders;
+mod sync_settings;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -13,7 +13,7 @@ use app::App;
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, KeyEventKind,
+        Event, KeyEventKind, MouseEventKind,
     },
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
@@ -21,7 +21,6 @@ use crossterm::{
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::{
     io::{self, IsTerminal},
-    process::Command,
     time::Duration,
 };
 
@@ -63,23 +62,44 @@ fn run(app: &mut App) -> io::Result<()> {
     ] {
         signal_hook::flag::register(signal, interrupted.clone())?;
     }
-    let mut guard = TerminalGuard::enter(app.mouse_enabled)?;
+    let guard = TerminalGuard::enter(app.mouse_enabled)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.clear()?;
+    let mut redraw = true;
+    let mut device_seconds = None;
     while !app.quit {
         if interrupted.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(io::Error::other("Termination requested"));
         }
-        terminal.draw(|frame| ui::render(frame, app))?;
+        let seconds = app
+            .device_prompt
+            .as_ref()
+            .map(|prompt| prompt.seconds_left());
+        if redraw || seconds != device_seconds {
+            terminal.draw(|frame| ui::render(frame, app))?;
+            device_seconds = seconds;
+            redraw = false;
+        }
         // Neovim redraws arrive independently of terminal input. Keep the pane
         // responsive without requiring another key to wake the host UI.
         let interval = if app.neovim.is_some() { 16 } else { 100 };
         if event::poll(Duration::from_millis(interval))? {
             let result = match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
-                Event::Mouse(mouse) => app.mouse(mouse),
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    redraw = true;
+                    app.key(key)
+                }
+                Event::Mouse(mouse) if mouse.kind != MouseEventKind::Moved => {
+                    redraw = true;
+                    app.mouse(mouse)
+                }
                 Event::Paste(text) => {
+                    redraw = true;
                     app.paste(&text);
+                    Ok(())
+                }
+                Event::Resize(..) | Event::FocusGained | Event::FocusLost => {
+                    redraw = true;
                     Ok(())
                 }
                 _ => Ok(()),
@@ -88,36 +108,12 @@ fn run(app: &mut App) -> io::Result<()> {
                 app.status = error.to_string();
             }
         }
-        if let Err(error) = app.tick() {
-            app.status = error.to_string();
-        }
-        if app.external {
-            app.external = false;
-            let path = app.current_path()?;
-            let parts = match config::editor_command() {
-                Ok(parts) => parts,
-                Err(error) => {
-                    app.status = error.to_string();
-                    continue;
-                }
-            };
-            drop(guard);
-            let result = Command::new(&parts[0])
-                .args(&parts[1..])
-                .arg(&path)
-                .status();
-            guard = TerminalGuard::enter(app.mouse_enabled)?;
-            terminal.clear()?;
-            match result {
-                Ok(status) if status.success() => {
-                    if let Err(error) = app.reload(false).and_then(|()| app.refresh()) {
-                        app.status = error.to_string();
-                    }
-                }
-                Ok(status) => {
-                    app.status = format!("Editor exited with {status}; :reload to read its changes")
-                }
-                Err(error) => app.status = format!("Could not launch editor: {error}"),
+        match app.tick() {
+            Ok(changed) => redraw |= changed,
+            Err(error) => {
+                let status = error.to_string();
+                redraw |= status != app.status;
+                app.status = status;
             }
         }
     }
