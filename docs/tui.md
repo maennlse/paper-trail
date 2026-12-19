@@ -177,26 +177,26 @@ Open `:sync` to configure the server, sign in, manage the vault, or run sync.
 Press Tab for **Folders** and **f** to manage local folders. The sidebar’s
 **All** row shows notes from every opened folder.
 
-| Command                                      | Action                                                            |
-| -------------------------------------------- | ----------------------------------------------------------------- |
-| `:w`, `:q`                            | Save / save and quit; failed saves prevent quitting               |
-| `:q!`                                        | Explicitly discard pending edits and quit                         |
-| `:new [NAME]`, `:rename NAME`                | Create / rename a note                                            |
-| `:move PATH` or `:move NUMBER`               | Move into an existing folder                                      |
-| `:sync`                                      | Open the sync and folder management window                         |
-| `:search TEXT`                               | Search across opened folders                                      |
-| `:pin`                                       | Toggle the current note's pin                                     |
-| `:delete`                                    | Delete current note after typing `yes` and Enter                  |
-| `:replace 'OLD' 'NEW'`                       | Undoable replacement of all literal matches                       |
-| `:refresh`                                   | Rescan folders and reload the current note if clean               |
-| `:saveas PATH`                               | Save pending text into a new file, never overwrite                |
-| `:refresh!`                                   | Discard current edits and rescan                |
-| `:set number`, `:set nonumber`               | TUI-only line-number preference                                   |
-| `:set folder-width N`                        | TUI-only folder width, 7–30 terminal cells                        |
-| `:set note-width N` or `auto`                | TUI-only note width, 10–80 cells, or automatic sizing             |
-| `:set editor builtin/neovim`                 | Choose the built-in or embedded Neovim editor                     |
-| `:set nvim-config clean/user`                | Choose Neovim defaults or personal config/plugins                 |
-| `:path`                                      | Show the full highlighted folder/current note path                |
+| Command                        | Action                                                |
+| ------------------------------ | ----------------------------------------------------- |
+| `:w`, `:q`                     | Save / save and quit; failed saves prevent quitting   |
+| `:q!`                          | Explicitly discard pending edits and quit             |
+| `:new [NAME]`, `:rename NAME`  | Create / rename a note                                |
+| `:move PATH` or `:move NUMBER` | Move into an existing folder                          |
+| `:sync`                        | Open the sync and folder management window            |
+| `:search TEXT`                 | Search across opened folders                          |
+| `:pin`                         | Toggle the current note's pin                         |
+| `:delete`                      | Delete current note after typing `yes` and Enter      |
+| `:replace 'OLD' 'NEW'`         | Undoable replacement of all literal matches           |
+| `:refresh`                     | Rescan folders and reload the current note if clean   |
+| `:saveas PATH`                 | Save pending text into a new file, never overwrite    |
+| `:refresh!`                    | Discard current edits and rescan                      |
+| `:set number`, `:set nonumber` | TUI-only line-number preference                       |
+| `:set folder-width N`          | TUI-only folder width, 7–30 terminal cells            |
+| `:set note-width N` or `auto`  | TUI-only note width, 10–80 cells, or automatic sizing |
+| `:set editor builtin/neovim`   | Choose the built-in or embedded Neovim editor         |
+| `:set nvim-config clean/user`  | Choose Neovim defaults or personal config/plugins     |
+| `:path`                        | Show the full highlighted folder/current note path    |
 
 Paths after `:move`, `:rename`, and `:saveas` can contain spaces without
 quotes. `:replace` arguments use shell-style quotes. Moves and renames resolve
