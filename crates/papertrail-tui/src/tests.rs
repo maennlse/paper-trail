@@ -313,7 +313,12 @@ fn manage_active_folder(
     let index = picker
         .choices
         .iter()
-        .position(|choice| choice.path.as_deref() == Some(&folder))
+        .position(|choice| {
+            choice
+                .path
+                .as_deref()
+                .is_some_and(|path| papertrail_sync::same_directory(path, &folder))
+        })
         .unwrap();
     picker.state.select(Some(index));
     key(app, KeyCode::Char('f'));
@@ -949,6 +954,7 @@ fn full_note_workflow_preserves_metadata_and_files() {
     assert!(app.settings.pinned_notes.contains(&old));
     let other = temp.path().join("other folder");
     fs::create_dir(&other).unwrap();
+    let other = fs::canonicalize(other).unwrap();
     app.command(&format!("move {}", other.display())).unwrap();
     let moved = app.current_path().unwrap();
     assert!(!old.exists());
@@ -2883,7 +2889,7 @@ fn path_completion_supports_spaces_unicode_home_and_unique_directory_descent() {
     key(&mut app, KeyCode::Enter);
     assert_eq!(
         app.settings.notes_dir,
-        root.join("folder λ with spaces/child")
+        fs::canonicalize(root.join("folder λ with spaces/child")).unwrap()
     );
     assert_eq!(fs::read_to_string(root.join("file.txt")).unwrap(), "keep");
 }
