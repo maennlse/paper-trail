@@ -35,11 +35,11 @@
   <url type="vcs-browser">https://github.com/maennlse/paper-trail</url>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="@APP_VERSION@" date="2026-11-28">
+    <release version="@APP_VERSION@" date="2026-12-20">
       <description>
-        <p>Native ARM64 desktop downloads, improved iOS browsing, floating Find,
-        text sharing, additional syntax languages, and safer cross-platform
-        sync-folder discovery, renaming, downloads, and deletion.</p>
+        <p>Incremental sync journal storage reduces disk writes. The terminal
+        app groups sync and folder management in one window and shows live
+        progress and the last successful sync.</p>
       </description>
     </release>
     <release version="0.7.0" date="2026-11-28">
