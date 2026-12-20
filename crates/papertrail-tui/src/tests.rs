@@ -3,6 +3,7 @@ use crate::{
     app::{Focus, PromptKind},
     config::Paths,
     editor::Mode,
+    sync_settings::{LocalFolderAction, Setting},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -32,7 +33,7 @@ fn type_text(app: &mut App, text: &str) {
 }
 
 // Seed an already trusted profile without performing network discovery. The
-// public command only accepts a server URL; fixtures are not a setup interface.
+// setup window discovers its authentication settings before saving.
 fn configure_sync_fixture(app: &mut App, scopes: &str) -> std::io::Result<()> {
     let previous = app.sync.saved_config()?;
     let fresh = previous.is_none();
@@ -47,10 +48,18 @@ fn configure_sync_fixture(app: &mut App, scopes: &str) -> std::io::Result<()> {
     app.sync.configure(config)
 }
 
+fn open_sync_folders(app: &mut App) {
+    if app.sync_settings.is_some() {
+        key(app, KeyCode::Esc);
+    }
+    app.command("sync").unwrap();
+    key(app, KeyCode::Tab);
+}
+
 fn select_sync_folder(app: &mut App, path: &Path, selected: bool) {
-    app.command("sync-folders").unwrap();
+    open_sync_folders(app);
     let choice = app
-        .sync_folders
+        .sync_settings
         .as_mut()
         .unwrap()
         .choices
@@ -63,11 +72,11 @@ fn select_sync_folder(app: &mut App, path: &Path, selected: bool) {
         .unwrap();
     choice.selected = selected;
     key(app, KeyCode::Enter);
-    assert!(app.sync_folders.is_none());
+    assert!(app.sync_settings.is_some());
 }
 
 #[test]
-fn retired_commands_only_explain_the_replacement_without_running_or_echoing_arguments() {
+fn removed_commands_leave_notes_and_settings_intact_and_do_not_echo_arguments() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = app(temp.path());
     configure_sync_fixture(&mut app, "openid offline_access").unwrap();
@@ -78,81 +87,364 @@ fn retired_commands_only_explain_the_replacement_without_running_or_echoing_argu
     let contents = fs::read(&path).unwrap();
     let config = app.sync.saved_config().unwrap();
     let settings = serde_json::to_vec(&app.settings).unwrap();
-    let disk_settings = fs::read(temp.path().join("config/settings.json")).ok();
-    for (old, replacement) in crate::completion::RETIRED {
+    for old in [
+        "edit",
+        "help",
+        "quit",
+        "reload",
+        "reload!",
+        "wq",
+        "x",
+        "folder-all",
+        "folder-close",
+        "folder-color",
+        "folder-down",
+        "folder-open",
+        "folder-up",
+        "login-start",
+        "login-browser",
+        "login-cancel",
+        "login-show",
+        "login-sign-out",
+        "vault-unlock",
+        "vault-lock",
+        "vault-create",
+        "vault-recover",
+        "vault-change-passphrase",
+        "folder",
+        "close-folder",
+        "all",
+        "color",
+        "login",
+        "logout",
+        "unlock",
+        "lock",
+        "create-vault",
+        "recover-vault",
+        "change-passphrase",
+    ] {
         let error = app
             .command(&format!("{old} PRIVATE_ARGUMENT"))
             .unwrap_err()
             .to_string();
-        assert!(error.contains(replacement), "{old}: {error}");
+        assert!(error.starts_with("Unknown command:"));
         assert!(!error.contains("PRIVATE_ARGUMENT"));
         assert_eq!(app.session.text, text);
         assert_eq!(fs::read(&path).unwrap(), contents);
-        assert_eq!(
-            fs::read(temp.path().join("config/settings.json")).ok(),
-            disk_settings
-        );
         assert_eq!(serde_json::to_vec(&app.settings).unwrap(), settings);
         assert!(app.sync.saved_config().unwrap() == config);
         assert!(app.prompt.is_none());
         assert!(app.sync_job.is_none());
-        assert!(!app.quit);
     }
 }
 
 #[test]
-fn completion_uses_unique_canonical_commands_and_retired_names_have_valid_replacements() {
-    use crate::completion::{COMMANDS, RETIRED};
+fn completion_offers_sync_as_the_single_entry_point() {
+    use crate::completion::COMMANDS;
     let commands: std::collections::BTreeSet<_> = COMMANDS.iter().map(|c| c.trim()).collect();
     assert_eq!(commands.len(), COMMANDS.len());
-    for (old, replacement) in RETIRED {
-        assert!(!commands.contains(old));
-        let canonical = replacement
-            .trim_start_matches(':')
-            .split_whitespace()
-            .next()
-            .unwrap();
-        assert!(commands.contains(canonical), "{old}: {replacement}");
-    }
     for prefix in ["folder-", "login-", "vault-", "sync-"] {
-        assert!(COMMANDS.iter().any(|c| c.starts_with(prefix)));
+        assert!(!commands.iter().any(|c| c.starts_with(prefix)));
     }
-    for vim in ["w", "q", "q!", "wq", "x", "quit"] {
+    assert!(commands.contains("sync"));
+    for vim in ["w", "q", "q!"] {
         assert!(commands.contains(vim));
     }
-    for group in [
-        "FOLDERS",
-        "SIGN-IN",
-        "VAULT",
-        "SYNC",
-        "NOTES & FILES",
-        "EDITOR & DISPLAY",
-    ] {
-        assert!(ui::KEYS.contains(group));
-    }
-    for command in COMMANDS.iter().map(|c| c.trim()).filter(|c| {
-        c.starts_with("folder-")
-            || c.starts_with("login-")
-            || c.starts_with("vault-")
-            || c.starts_with("sync-")
-    }) {
-        assert!(
-            ui::KEYS.contains(&format!(":{command}")),
-            "Missing help for {command}"
-        );
-    }
+    assert!(ui::KEYS.contains(":sync"));
 }
 
 #[test]
-fn sync_configuration_rejects_manual_arguments_without_changing_saved_identity() {
+fn idle_tick_skips_redraw_until_a_sync_job_updates_the_screen() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = app(temp.path());
+    assert!(!app.tick().unwrap());
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.sync_job = Some(receiver);
+    assert!(!app.tick().unwrap());
+    sender
+        .send(Err(std::io::Error::other("Test sync finished")))
+        .unwrap();
+    assert!(app.tick().unwrap());
+    assert_eq!(app.status, "Test sync finished");
+    assert!(!app.tick().unwrap());
+}
+
+#[test]
+fn old_sync_commands_are_unknown_and_leave_the_configuration_intact() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = app(temp.path());
     configure_sync_fixture(&mut app, "openid offline_access").unwrap();
     let before = app.sync.saved_config().unwrap();
-    assert!(app
-        .command("sync-configure https://sync.example https://issuer.example native")
-        .is_err());
+    for command in [
+        "sync-add-folder",
+        "sync-remove-folder",
+        "sync-select-folder",
+        "sync-unselect-folder",
+        "sync-configure",
+        "sync-discovery-cancel",
+        "sync-status",
+        "sync-folders",
+        "sync-download-dir",
+        "sync-map-folder",
+        "sync-map-legacy",
+        "sync-accept-remote",
+        "sync-auto-download",
+    ] {
+        let error = app.command(command).unwrap_err();
+        assert!(error.to_string().starts_with("Unknown command:"));
+    }
     assert!(app.sync.saved_config().unwrap() == before);
+}
+
+fn open_sync_window(app: &mut App) {
+    if app.sync_settings.is_none() {
+        app.command("sync").unwrap();
+    }
+}
+
+#[test]
+fn sync_window_shows_worker_progress_and_keeps_last_success_on_error() {
+    use papertrail_sync::control::{SyncCompletion, SyncCounts, SyncEvent, SyncPhase};
+    use std::{io, sync::mpsc, time::Duration};
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = app(temp.path());
+    configure_sync_fixture(&mut app, "openid offline_access").unwrap();
+    open_sync_window(&mut app);
+    let clock = "2026-01-02T03:04:05Z".parse();
+    let (progress, events) = mpsc::channel();
+    let (worker, result) = mpsc::channel();
+    app.sync_events = Some(events);
+    app.sync_job = Some(result);
+    progress
+        .send(SyncEvent::Progress(SyncPhase::Applying(9)))
+        .unwrap();
+    assert!(app.tick().unwrap());
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    let mut screen = |app: &mut App| -> String {
+        terminal.draw(|frame| ui::render(frame, app)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    };
+    assert!(screen(&mut app).contains("Applying remote changes… 9 received"));
+
+    progress
+        .send(SyncEvent::Completed(SyncCompletion {
+            finished_at: clock.unwrap(),
+            duration: Duration::from_millis(1420),
+            counts: SyncCounts {
+                uploaded: 2,
+                received: 9,
+                conflicts: 1,
+                deferred: 3,
+            },
+        }))
+        .unwrap();
+    worker
+        .send(Ok(papertrail_sync::control::Outcome {
+            message: "Finished".into(),
+            warning: None,
+            recovery: None,
+            synced: true,
+            unlocked: false,
+            settings_update: None,
+            local_changed: false,
+        }))
+        .unwrap();
+    app.tick().unwrap();
+    let completed = screen(&mut app);
+    assert!(!completed.contains("Applying remote changes"));
+    assert!(completed.contains("Last successful sync"));
+    assert!(completed.contains("1.42s"));
+    assert!(completed.contains("2 sent · 9 received · 1 upload conflicts · 3 deferred"));
+
+    let (worker, result) = mpsc::channel();
+    app.sync_job = Some(result);
+    worker
+        .send(Err(io::Error::other("Server unavailable")))
+        .unwrap();
+    app.tick().unwrap();
+    let failed = screen(&mut app);
+    assert!(failed.contains("Server unavailable"));
+    assert!(failed.contains("1.42s"));
+}
+
+fn vault_action(app: &mut App, setting: Setting) {
+    // These prompt tests exercise input handling without establishing credentials.
+    open_sync_window(app);
+    app.activate_sync_setting(setting, false).unwrap();
+}
+
+fn show_all_notes(app: &mut App) {
+    app.focus = Focus::Folders;
+    app.folder_all_selected = true;
+    key(app, KeyCode::Enter);
+}
+
+fn open_folder_from_menu(app: &mut App, input: &str) -> Option<String> {
+    open_sync_folders(app);
+    key(app, KeyCode::Char('f'));
+    choose_local_folder_action(app, LocalFolderAction::OpenDirectory);
+    app.paste(input);
+    key(app, KeyCode::Enter);
+    let picker = app.sync_settings.as_ref().unwrap();
+    let message = picker.message.clone();
+    if picker.local_menu.is_some() {
+        key(app, KeyCode::Esc);
+    }
+    key(app, KeyCode::Esc);
+    message
+}
+
+fn manage_active_folder(
+    app: &mut App,
+    action: LocalFolderAction,
+    text: Option<&str>,
+) -> Option<String> {
+    let folder = app.settings.notes_dir.clone();
+    open_sync_folders(app);
+    let picker = app.sync_settings.as_mut().unwrap();
+    let index = picker
+        .choices
+        .iter()
+        .position(|choice| {
+            choice
+                .path
+                .as_deref()
+                .is_some_and(|path| papertrail_sync::same_directory(path, &folder))
+        })
+        .unwrap();
+    picker.state.select(Some(index));
+    key(app, KeyCode::Char('f'));
+    choose_local_folder_action(app, action);
+    if let Some(text) = text {
+        app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+            .unwrap();
+        app.paste(text);
+        key(app, KeyCode::Enter);
+    }
+    let picker = app.sync_settings.as_ref().unwrap();
+    let message = picker.message.clone();
+    if picker.local_menu.is_some() {
+        key(app, KeyCode::Esc);
+    }
+    key(app, KeyCode::Esc);
+    message
+}
+
+fn activate_sync_row(app: &mut App, setting: crate::sync_settings::Setting) {
+    let rows = app.sync_settings_rows(app.sync_settings.as_ref().unwrap());
+    let index = rows.iter().position(|(row, _)| *row == setting).unwrap();
+    app.sync_settings.as_mut().unwrap().form.select(Some(index));
+    key(app, KeyCode::Enter);
+}
+
+#[test]
+fn sync_window_combines_setup_account_actions_and_folder_drafts() {
+    use crate::sync_settings::Setting;
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = app(temp.path());
+    app.command("sync").unwrap();
+    assert!(sync_picker_screen(&mut app, 100, 24).contains("Encrypted Sync"));
+    activate_sync_row(&mut app, Setting::SignIn);
+    assert!(app.status.contains("Save the sync configuration first"));
+    activate_sync_row(&mut app, Setting::Server);
+    app.paste("http://sync.example");
+    key(&mut app, KeyCode::Enter);
+    activate_sync_row(&mut app, Setting::Save);
+    assert!(app.status.contains("HTTPS"));
+    assert!(!app.sync.configured());
+    activate_sync_row(&mut app, Setting::Server);
+    app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.paste("https://sync.example");
+    key(&mut app, KeyCode::Enter);
+    activate_sync_row(&mut app, Setting::DownloadDirectory);
+    app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.paste("~/Downloads with spaces");
+    key(&mut app, KeyCode::Enter);
+    activate_sync_row(&mut app, Setting::AutoDownload);
+    activate_sync_row(&mut app, Setting::Folders);
+    key(&mut app, KeyCode::Char(' '));
+    key(&mut app, KeyCode::Tab);
+    let picker = app.sync_settings.as_ref().unwrap();
+    let mut candidate = picker.configuration().unwrap();
+    assert!(candidate.folders.is_empty());
+    assert!(!candidate.auto_download);
+    assert_eq!(
+        candidate.download_dir.as_deref(),
+        Some(temp.path().join("Downloads with spaces").as_path())
+    );
+    // Deliver a discovered profile without using an external identity provider.
+    candidate.issuer = "https://issuer.example".into();
+    candidate.client_id = "native".into();
+    candidate.discover_auth = true;
+    app.confirm_discovered(candidate.clone(), None).unwrap();
+    assert!(sync_picker_screen(&mut app, 100, 24).contains("Trust This Identity Provider"));
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.sync.configured());
+    app.confirm_discovered(candidate.clone(), None).unwrap();
+    type_text(&mut app, "yes");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.sync.saved_config().unwrap() == Some(candidate));
+    assert!(app.sync_settings.is_some());
+    assert!(sync_picker_screen(&mut app, 100, 24).contains("Sign In with Device Code"));
+}
+
+#[test]
+fn sync_window_saves_folder_mapping_and_legacy_assignment_together() {
+    use crate::sync_settings::Setting;
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = sync_folder_server_fixture(temp.path(), false);
+    let dir = temp.path().join("mapped folder");
+    fs::create_dir(&dir).unwrap();
+    app.settings.add_folder(dir.clone(), false);
+    let path = temp.path().join("config/sync/state.json");
+    let mut state: papertrail_sync::engine::State =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let note_id = "AwMDAwMDAwMDAwMDAwMDAw";
+    state
+        .legacy_pending
+        .push(papertrail_sync::folders::LegacyNote {
+            id: note_id.into(),
+            filename: "ambiguous.txt".into(),
+            folder: "Old notes".into(),
+        });
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let before = app.sync.saved_config().unwrap();
+    open_sync_folders(&mut app);
+    let id = app
+        .sync_settings
+        .as_ref()
+        .unwrap()
+        .selected_choice()
+        .unwrap()
+        .id
+        .clone()
+        .unwrap();
+    key(&mut app, KeyCode::Char('m'));
+    app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.paste(dir.to_str().unwrap());
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Tab);
+    activate_sync_row(&mut app, Setting::Legacy(0));
+    assert!(app.sync.saved_config().unwrap() == before);
+    activate_sync_row(&mut app, Setting::Save);
+    let config = app.sync.saved_config().unwrap().unwrap();
+    assert_eq!(
+        config.folder_mappings.get(&id),
+        Some(&dir.canonicalize().unwrap())
+    );
+    assert_eq!(config.legacy_note_mappings.get(note_id), Some(&id));
+    assert!(config.folders.contains(&dir.canonicalize().unwrap()));
 }
 
 #[test]
@@ -248,7 +540,7 @@ fn sync_secret_prompts_are_masked_and_never_completed_or_written_to_settings() {
     assert!(app
         .command("vault-unlock never-put-secrets-in-arguments")
         .is_err());
-    app.command("vault-unlock").unwrap();
+    vault_action(&mut app, Setting::Unlock);
     type_text(&mut app, "private vault passphrase");
     key(&mut app, KeyCode::Tab);
     assert!(!app.prompt.as_ref().unwrap().completion.active);
@@ -273,8 +565,8 @@ fn sync_secret_prompts_are_masked_and_never_completed_or_written_to_settings() {
 fn remember_password_toggle_is_explicit_masked_and_not_used_for_recovery_keys() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = app(temp.path());
-    for command in ["vault-unlock", "vault-create", "vault-change-passphrase"] {
-        app.command(command).unwrap();
+    for setting in [Setting::Unlock, Setting::Create, Setting::ChangePassphrase] {
+        vault_action(&mut app, setting);
         // Exercise the graphical-session option without mutating process-wide
         // DISPLAY/SSH variables or contacting a real credential store.
         app.prompt.as_mut().unwrap().remember = Some(false);
@@ -299,7 +591,7 @@ fn remember_password_toggle_is_explicit_masked_and_not_used_for_recovery_keys() 
         assert!(app.prompt.is_none());
         assert!(app.sync_job.is_none());
     }
-    app.command("vault-recover").unwrap();
+    vault_action(&mut app, Setting::Recover);
     assert_eq!(app.prompt.as_ref().unwrap().remember, None);
     assert!(!temp.path().join("config/sync/config.json").exists());
 }
@@ -313,7 +605,8 @@ fn lock_queued_during_startup_restore_prevents_automatic_sync() {
     app.sync_job = Some(rx);
     app.sync_restoring = true;
     // Simulate a startup worker completing after a lock request.
-    app.command("vault-lock").unwrap();
+    open_sync_window(&mut app);
+    activate_sync_row(&mut app, Setting::Lock);
     tx.send(Ok(Outcome {
         message: "Signed in automatically; vault unlocked".into(),
         warning: None,
@@ -349,7 +642,7 @@ fn startup_restore_does_not_block_edits_or_replace_a_password_prompt() {
     type_text(&mut app, "edits during startup");
     assert_eq!(app.session.text, "edits during startup");
     assert!(app.session.is_dirty());
-    app.command("vault-unlock").unwrap();
+    app.start_prompt(PromptKind::Unlock);
     type_text(&mut app, "a private passphrase");
     tx.send(Ok(Outcome {
         message: "Signed in automatically; vault unlocked".into(),
@@ -379,8 +672,7 @@ fn sync_folder_selection_is_explicit_and_account_edits_preserve_it() {
     let other = temp.path().join("other folder");
     fs::create_dir(&other).unwrap();
     fs::write(other.join("keep.txt"), "keep").unwrap();
-    app.command(&format!("folder-open {}", other.display()))
-        .unwrap();
+    open_folder_from_menu(&mut app, other.to_str().unwrap());
     select_sync_folder(&mut app, &other, true);
     select_sync_folder(&mut app, &first, false);
     configure_sync_fixture(&mut app, "openid offline_access updated").unwrap();
@@ -388,9 +680,9 @@ fn sync_folder_selection_is_explicit_and_account_edits_preserve_it() {
     assert_eq!(config.folders, vec![fs::canonicalize(&other).unwrap()]);
     assert!(config.download_dir.is_some());
     assert_eq!(config.scopes, "openid offline_access updated");
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     assert!(app
-        .sync_folders
+        .sync_settings
         .as_ref()
         .unwrap()
         .choices
@@ -430,11 +722,14 @@ fn login_defaults_to_device_flow_without_invoking_a_browser() {
     // command must nevertheless select device flow, not the browser variant.
     let temp = tempfile::tempdir().unwrap();
     let mut app = app(temp.path());
-    app.command("login-start").unwrap();
+    open_sync_window(&mut app);
+    activate_sync_row(&mut app, Setting::SignIn);
+    assert!(app.status.contains("Save the sync configuration first"));
+    app.login_device().unwrap();
     assert!(app.device_cancel.is_some());
     assert!(app.device_notifications.is_some());
     assert!(app.status.contains("device login code"));
-    app.command("login-cancel").unwrap();
+    activate_sync_row(&mut app, Setting::CancelOperation);
     assert!(app.device_cancel.as_ref().unwrap().is_cancelled());
 }
 
@@ -478,12 +773,14 @@ fn device_login_banner_cancellation_and_completion_preserve_edits() {
     assert!(text.contains("ABCD-EFGH"));
     assert!(text.contains("https://issuer.example/activate"));
     assert!(!text.contains("PRIVATE_DEVICE_CODE"));
-    app.command("login-show").unwrap();
+    open_sync_window(&mut app);
+    activate_sync_row(&mut app, Setting::DeviceCode);
     assert!(app.device_details);
     key(&mut app, KeyCode::Esc);
     assert!(!app.device_details);
     assert!(!cancel.is_cancelled());
-    app.command("login-cancel").unwrap();
+    activate_sync_row(&mut app, Setting::CancelOperation);
+    key(&mut app, KeyCode::Esc);
     assert!(cancel.is_cancelled());
     assert!(app.device_prompt.is_none());
     prompt_tx.send(prompt()).unwrap();
@@ -566,7 +863,8 @@ fn lock_requested_during_device_login_survives_a_failed_local_save() {
     let cancel = Cancellation::default();
     app.sync_job = Some(rx);
     app.device_cancel = Some(cancel.clone());
-    app.command("vault-lock").unwrap();
+    open_sync_window(&mut app);
+    activate_sync_row(&mut app, Setting::Lock);
     assert!(cancel.is_cancelled());
     tx.send(Err(std::io::Error::new(
         std::io::ErrorKind::Interrupted,
@@ -580,6 +878,38 @@ fn lock_requested_during_device_login_survives_a_failed_local_save() {
     );
     assert_eq!(app.session.text, "keep this unsaved text");
     assert!(app.session.is_dirty());
+}
+
+#[test]
+fn autosave_updates_the_saved_row_and_respects_the_current_search() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = browse_app(temp.path(), 2);
+    app.command("search note 0").unwrap();
+    assert_eq!(app.notes.len(), 1);
+    let path = app.notes[0].path.clone();
+    app.open(&path).unwrap();
+
+    let external = app.settings.notes_dir.join("external.txt");
+    fs::write(&external, "Note 0 from another editor").unwrap();
+
+    let past = || std::time::Instant::now() - papertrail_core::Session::SAVE_DELAY;
+    app.session.edit("Updated note 0".into(), past());
+    assert!(app.tick().unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Updated note 0");
+    assert_eq!(app.notes.len(), 1);
+    assert_eq!(app.notes[0].title, "Updated note 0");
+    assert!(app.notes[0].body.is_none());
+
+    app.session.edit("A different title".into(), past());
+    app.tick().unwrap();
+    assert!(app.notes.is_empty());
+    assert_eq!(app.current_path().unwrap(), path);
+    assert_eq!(app.session.text, "A different title");
+
+    app.command("refresh").unwrap();
+    assert_eq!(app.notes.len(), 1);
+    assert_eq!(app.notes[0].path, external);
+    assert_eq!(app.current_path().unwrap(), path);
 }
 
 #[test]
@@ -607,7 +937,7 @@ fn vim_edit_autosave_undo_visual_and_safe_quit() {
     assert_eq!(app.editor.mode, Mode::Normal);
     key(&mut app, KeyCode::Char('p'));
     assert!(app.session.is_dirty());
-    app.command("wq").unwrap();
+    app.command("q").unwrap();
     assert!(app.quit);
     assert_eq!(fs::read_to_string(path).unwrap(), app.session.text);
 }
@@ -624,13 +954,15 @@ fn full_note_workflow_preserves_metadata_and_files() {
     assert!(app.settings.pinned_notes.contains(&old));
     let other = temp.path().join("other folder");
     fs::create_dir(&other).unwrap();
+    let other = fs::canonicalize(other).unwrap();
     app.command(&format!("move {}", other.display())).unwrap();
     let moved = app.current_path().unwrap();
     assert!(!old.exists());
     assert!(app.settings.pinned_notes.contains(&moved));
-    app.command("folder-color #aabbcc").unwrap();
+    open_folder_from_menu(&mut app, other.to_str().unwrap());
+    manage_active_folder(&mut app, LocalFolderAction::Color, Some("#aabbcc"));
     assert_eq!(app.settings.folder_colors[&other], "#aabbcc");
-    app.command("folder-all").unwrap();
+    show_all_notes(&mut app);
     app.command("search SEARCHABLE").unwrap();
     assert_eq!(app.notes.len(), 1);
     app.command("replace 'searchable body' 'changed text'")
@@ -671,7 +1003,7 @@ fn external_changes_block_save_navigation_and_quit_without_losing_edits() {
 }
 
 #[test]
-fn missing_bookmark_recovers_and_external_editor_reload_is_explicit() {
+fn missing_bookmark_recovers_and_refresh_handles_external_edits() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = app(temp.path());
     let missing = temp.path().join("doc/missing/notes");
@@ -681,17 +1013,27 @@ fn missing_bookmark_recovers_and_external_editor_reload_is_explicit() {
     assert!(!missing.exists());
     assert!(app.settings.note_folders.contains(&missing));
     assert_eq!(app.settings.notes_dir, temp.path().join("notes"));
-    assert!(app
-        .command(&format!("folder-open {}", missing.display()))
-        .is_err());
+    assert!(!open_folder_from_menu(&mut app, missing.to_str().unwrap())
+        .unwrap()
+        .contains("opened"));
+    assert!(!missing.exists());
     app.command("new external.txt").unwrap();
     type_text(&mut app, "before");
-    app.command("edit").unwrap();
-    assert!(app.external);
-    assert!(!app.session.is_dirty());
-    fs::write(app.current_path().unwrap(), "after external editor").unwrap();
-    app.reload(false).unwrap();
+    app.command("w").unwrap();
+    let path = app.current_path().unwrap();
+    fs::write(&path, "after external editor").unwrap();
+    app.command("refresh").unwrap();
     assert_eq!(app.editor.text(), "after external editor");
+
+    app.session
+        .edit("pending draft".into(), std::time::Instant::now());
+    app.command("refresh").unwrap();
+    assert_eq!(app.session.text, "pending draft");
+    assert!(app.session.is_dirty());
+    assert_eq!(fs::read_to_string(path).unwrap(), "after external editor");
+    app.command("refresh!").unwrap();
+    assert_eq!(app.editor.text(), "after external editor");
+    assert!(!app.session.is_dirty());
 }
 
 #[test]
@@ -720,9 +1062,7 @@ fn headless_rendering_and_prompts_work_at_various_sizes() {
     key(&mut app, KeyCode::Down);
     assert_eq!(app.help_scroll, 1);
     key(&mut app, KeyCode::Esc);
-    key(&mut app, KeyCode::Char(':'));
-    type_text(&mut app, "folder-all");
-    key(&mut app, KeyCode::Enter);
+    show_all_notes(&mut app);
     assert!(app.all);
 }
 
@@ -787,18 +1127,23 @@ fn literal_find_replace_and_line_deletion_support_unicode_and_undo() {
 }
 
 #[test]
-fn folder_commands_keep_last_accessible_folder_and_reorder_bookmarks() {
+fn local_folder_menu_keeps_last_accessible_folder_and_reorders_bookmarks() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = app(temp.path());
-    assert!(app.command("folder-close").is_err());
-    assert!(app.command("folder-open 0").is_err());
+    assert!(
+        manage_active_folder(&mut app, LocalFolderAction::Close, None)
+            .unwrap()
+            .contains("last available folder")
+    );
+    assert!(open_folder_from_menu(&mut app, "0")
+        .unwrap()
+        .contains("start at 1"));
     let other = temp.path().join("second");
     fs::create_dir(&other).unwrap();
-    app.command(&format!("folder-open {}", other.display()))
-        .unwrap();
-    app.command("folder-up").unwrap();
+    open_folder_from_menu(&mut app, other.to_str().unwrap());
+    manage_active_folder(&mut app, LocalFolderAction::MoveUp, None);
     assert_eq!(app.settings.note_folders[0], other.canonicalize().unwrap());
-    app.command("folder-close").unwrap();
+    manage_active_folder(&mut app, LocalFolderAction::Close, None);
     assert!(other.is_dir());
     assert_eq!(app.settings.note_folders, [temp.path().join("notes")]);
 }
@@ -982,6 +1327,10 @@ fn switching_notes_and_reloading_neovim_cannot_apply_old_buffer_events() {
     let Some(mut app) = neovim_app(root.path(), 2) else {
         return;
     };
+    key(&mut app, KeyCode::F(1));
+    assert!(app.help);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.help);
     let first = app.current_path().unwrap();
     app.neovim
         .as_mut()
@@ -997,7 +1346,7 @@ fn switching_notes_and_reloading_neovim_cannot_apply_old_buffer_events() {
     assert_eq!(fs::read_to_string(first).unwrap(), edited);
     let second = app.current_path().unwrap();
     fs::write(&second, "Reloaded from disk").unwrap();
-    app.command("reload").unwrap();
+    app.command("refresh").unwrap();
     for _ in 0..3 {
         app.poll_neovim().unwrap();
     }
@@ -1099,7 +1448,7 @@ fn host_secret_prompts_do_not_forward_input_to_neovim() {
         return;
     };
     let text = app.session.text.clone();
-    app.command("vault-unlock").unwrap();
+    vault_action(&mut app, Setting::Unlock);
     type_text(&mut app, "private vault passphrase");
     key(&mut app, KeyCode::Tab);
     app.poll_neovim().unwrap();
@@ -1295,8 +1644,11 @@ fn folder_badges_and_note_rows_use_the_same_rgb_colors_in_all_and_search_views()
     app.settings.add_folder(other.clone(), false);
     app.settings.folder_colors.insert(first, "preset-0".into());
     app.settings.folder_colors.insert(other, "#aabbcc".into());
-    for command in ["folder-all", "search note"] {
-        app.command(command).unwrap();
+    show_all_notes(&mut app);
+    for search in [false, true] {
+        if search {
+            app.command("search note").unwrap();
+        }
         let mut terminal = Terminal::new(TestBackend::new(110, 25)).unwrap();
         terminal.draw(|frame| ui::render(frame, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
@@ -1346,12 +1698,11 @@ fn all_folder_row_supports_keyboard_mouse_and_unchanged_folder_numbers() {
     key(&mut app, KeyCode::Enter);
     assert!(app.all);
     assert_eq!(app.notes.len(), 2);
-    assert!(app.command("folder-down").is_err());
-    app.command("folder-open 2").unwrap();
+    open_folder_from_menu(&mut app, "2");
     assert_eq!(app.settings.notes_dir, other.canonicalize().unwrap());
     assert_eq!(app.folder_index, 1);
     assert!(!app.all);
-    app.command("folder-open 1").unwrap();
+    open_folder_from_menu(&mut app, "1");
     assert_eq!(app.settings.notes_dir, first);
     render_app(&mut app, 100, 25);
     let pane = app.panes[0];
@@ -1385,7 +1736,7 @@ fn sync_folder_checklist_saves_or_cancels_without_touching_notes_or_editor() {
     key(&mut app, KeyCode::Esc);
     let text = app.session.text.clone();
     let before = fs::read(temp.path().join("config/sync/config.json")).unwrap();
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
@@ -1396,12 +1747,12 @@ fn sync_folder_checklist_saves_or_cancels_without_touching_notes_or_editor() {
         before
     );
     key(&mut app, KeyCode::Esc);
-    assert!(app.sync_folders.is_none());
+    assert!(app.sync_settings.is_none());
     assert_eq!(
         fs::read(temp.path().join("config/sync/config.json")).unwrap(),
         before
     );
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
@@ -1416,7 +1767,7 @@ fn sync_folder_checklist_saves_or_cancels_without_touching_notes_or_editor() {
         "Note 0\nBody 0"
     );
     assert_eq!(fs::read_to_string(other.join("keep.txt")).unwrap(), "keep");
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Enter);
@@ -1491,6 +1842,101 @@ fn sync_picker_screen(app: &mut App, width: u16, height: u16) -> String {
         .collect()
 }
 
+fn choose_local_folder_action(app: &mut App, action: crate::sync_settings::LocalFolderAction) {
+    let picker = app.sync_settings.as_ref().unwrap();
+    let index = app
+        .local_folder_actions(picker)
+        .iter()
+        .position(|(item, _)| *item == action)
+        .unwrap();
+    app.sync_settings
+        .as_mut()
+        .unwrap()
+        .local_menu
+        .as_mut()
+        .unwrap()
+        .select(Some(index));
+    key(app, KeyCode::Enter);
+}
+
+#[test]
+fn sync_local_folder_close_targets_the_highlight_and_preserves_the_other_sync_draft() {
+    use crate::sync_settings::LocalFolderAction;
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = sync_folder_server_fixture(temp.path(), false);
+    let primary = app.settings.notes_dir.clone();
+    let other = temp.path().join("other");
+    let other_id = "AQEBAQEBAQEBAQEBAQEBAQ";
+    let file = other.join("retained.txt");
+    fs::write(&file, "keep this note").unwrap();
+    let mut config = app.sync.saved_config().unwrap().unwrap();
+    config.selected_folders.insert(other_id.into());
+    app.sync.configure(config).unwrap();
+
+    open_sync_folders(&mut app);
+    key(&mut app, KeyCode::Char(' ')); // Pause the primary folder in the unsaved draft.
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char('f'));
+    let screen = sync_picker_screen(&mut app, 100, 24);
+    assert!(screen.contains("Close Local Folder and Pause Sync"));
+    assert!(screen.contains("Local Folders"));
+    choose_local_folder_action(&mut app, LocalFolderAction::Close);
+
+    assert_eq!(app.settings.notes_dir, primary);
+    assert!(!app.settings.note_folders.contains(&other));
+    assert_eq!(fs::read_to_string(file).unwrap(), "keep this note");
+    let saved = app.sync.saved_config().unwrap().unwrap();
+    assert!(saved.excluded_folders.contains(other_id));
+    assert!(saved.folders.contains(&primary)); // Other draft changes still need a save.
+    key(&mut app, KeyCode::Enter);
+    let saved = app.sync.saved_config().unwrap().unwrap();
+    assert!(!saved.folders.contains(&primary));
+    assert!(saved.excluded_folders.contains(other_id));
+}
+
+#[test]
+fn sync_local_folder_menu_opens_reorders_and_colors_a_bookmark() {
+    use crate::sync_settings::LocalFolderAction;
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = app(temp.path());
+    let first = app.settings.notes_dir.clone();
+    let other = temp.path().join("another folder");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("new.txt"), "new note").unwrap();
+    open_sync_folders(&mut app);
+    render_app(&mut app, 100, 24);
+    let button = app.sync_settings.as_ref().unwrap().local_button;
+    app.mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        button.x,
+        button.y,
+    ))
+    .unwrap();
+    choose_local_folder_action(&mut app, LocalFolderAction::OpenDirectory);
+    app.paste(other.to_str().unwrap());
+    key(&mut app, KeyCode::Enter);
+    let other = other.canonicalize().unwrap();
+    assert_eq!(app.settings.notes_dir, other);
+    assert_eq!(app.settings.note_folders, [first.clone(), other.clone()]);
+
+    key(&mut app, KeyCode::Char('f'));
+    choose_local_folder_action(&mut app, LocalFolderAction::MoveUp);
+    assert_eq!(app.settings.note_folders, [other.clone(), first]);
+    choose_local_folder_action(&mut app, LocalFolderAction::Color);
+    app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.paste("#abcdef");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.settings.folder_colors.get(&other).map(String::as_str),
+        Some("#abcdef")
+    );
+    choose_local_folder_action(&mut app, LocalFolderAction::ShowAll);
+    assert!(app.all);
+    assert!(app.sync_settings.as_ref().unwrap().show_folders);
+    assert!(!app.sync.configured());
+}
+
 #[test]
 fn closing_a_synced_folder_pauses_only_this_device_and_reopening_does_not_resume_it() {
     let temp = tempfile::tempdir().unwrap();
@@ -1500,7 +1946,7 @@ fn closing_a_synced_folder_pauses_only_this_device_and_reopening_does_not_resume
     let note = fs::read(folder.join("00.txt")).unwrap();
     let path = temp.path().join("config/sync/state.json");
     let journal = fs::read(&path).unwrap();
-    app.command("folder-close").unwrap();
+    manage_active_folder(&mut app, LocalFolderAction::Close, None);
     let paused = app.sync.saved_config().unwrap().unwrap();
     assert!(paused.excluded_folders.contains(first));
     assert!(!paused.selected_folders.contains(first));
@@ -1508,17 +1954,20 @@ fn closing_a_synced_folder_pauses_only_this_device_and_reopening_does_not_resume
     assert!(!app.settings.note_folders.contains(&folder));
     assert_eq!(fs::read(&path).unwrap(), journal);
     assert_eq!(fs::read(folder.join("00.txt")).unwrap(), note);
-    assert!(app.command("folder-close").is_err()); // Last accessible folder.
+    assert!(
+        manage_active_folder(&mut app, LocalFolderAction::Close, None)
+            .unwrap()
+            .contains("last available folder")
+    );
     assert!(app.sync.saved_config().unwrap().unwrap() == paused);
-    app.command(&format!("folder-open {}", folder.display()))
-        .unwrap();
+    open_folder_from_menu(&mut app, folder.to_str().unwrap());
     assert!(app
         .settings
         .note_folders
         .iter()
         .any(|path| papertrail_sync::same_directory(path, &folder)));
-    app.command("sync-folders").unwrap();
-    let picker = app.sync_folders.as_mut().unwrap();
+    open_sync_folders(&mut app);
+    let picker = app.sync_settings.as_mut().unwrap();
     let index = picker
         .choices
         .iter()
@@ -1539,10 +1988,10 @@ fn sync_folder_deletion_confirmation_defaults_to_cancel_and_requires_unlock() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = sync_folder_server_fixture(temp.path(), false);
     let before = fs::read(temp.path().join("config/sync/state.json")).unwrap();
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     key(&mut app, KeyCode::Char('d'));
     assert!(
-        !app.sync_folders
+        !app.sync_settings
             .as_ref()
             .unwrap()
             .confirmation
@@ -1555,14 +2004,14 @@ fn sync_folder_deletion_confirmation_defaults_to_cancel_and_requires_unlock() {
         assert!(!screen.is_empty());
     }
     key(&mut app, KeyCode::Enter); // Default is Cancel, not Delete.
-    assert!(app.sync_folders.as_ref().unwrap().confirmation.is_none());
+    assert!(app.sync_settings.as_ref().unwrap().confirmation.is_none());
     assert!(app.sync_job.is_none());
     key(&mut app, KeyCode::Char('d'));
     key(&mut app, KeyCode::Tab);
     key(&mut app, KeyCode::Enter);
     assert!(app.sync_job.is_none());
     assert!(app
-        .sync_folders
+        .sync_settings
         .as_ref()
         .unwrap()
         .message
@@ -1575,9 +2024,11 @@ fn sync_folder_deletion_confirmation_defaults_to_cancel_and_requires_unlock() {
     );
     assert!(app.settings.notes_dir.join("00.txt").exists());
     key(&mut app, KeyCode::Tab);
-    assert_eq!(app.sync_folders.as_ref().unwrap().choices.len(), 2); // No tombstone tab.
+    assert!(!app.sync_settings.as_ref().unwrap().show_folders);
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.sync_settings.as_ref().unwrap().choices.len(), 2);
     key(&mut app, KeyCode::Char('s')); // Existing identities cannot be republished.
-    assert!(app.sync_folders.as_ref().unwrap().confirmation.is_none());
+    assert!(app.sync_settings.as_ref().unwrap().confirmation.is_none());
 }
 
 #[test]
@@ -1585,10 +2036,10 @@ fn sync_folder_deletion_completion_preserves_picker_draft_and_local_editor() {
     use papertrail_sync::control::Outcome;
     let temp = tempfile::tempdir().unwrap();
     let mut app = sync_folder_server_fixture(temp.path(), false);
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     let first = "AAAAAAAAAAAAAAAAAAAAAA";
     let other = "AQEBAQEBAQEBAQEBAQEBAQ";
-    app.sync_folders
+    app.sync_settings
         .as_mut()
         .unwrap()
         .choices
@@ -1602,14 +2053,14 @@ fn sync_folder_deletion_completion_preserves_picker_draft_and_local_editor() {
     app.sync_job = Some(rx);
     app.sync_folder_deleting = true;
     app.sync_unlocked = true;
-    app.sync_folders.as_mut().unwrap().busy = true;
+    app.sync_settings.as_mut().unwrap().busy = true;
     key(&mut app, KeyCode::Enter);
-    assert!(app.sync_folders.is_some()); // Save disabled while deleting.
+    assert!(app.sync_settings.is_some()); // Save disabled while deleting.
     tx.send(Err(std::io::Error::other("Deletion unavailable")))
         .unwrap();
     app.tick().unwrap();
     assert!(app.sync_unlocked); // Network errors do not silently lock the vault.
-    let picker = app.sync_folders.as_ref().unwrap();
+    let picker = app.sync_settings.as_ref().unwrap();
     assert!(!picker.busy);
     assert!(picker
         .message
@@ -1637,7 +2088,7 @@ fn sync_folder_deletion_completion_preserves_picker_draft_and_local_editor() {
     let (tx, rx) = std::sync::mpsc::channel();
     app.sync_job = Some(rx);
     app.sync_folder_deleting = true;
-    app.sync_folders.as_mut().unwrap().busy = true;
+    app.sync_settings.as_mut().unwrap().busy = true;
     tx.send(Ok(Outcome {
         message: "Folder deleted from server".into(),
         warning: None,
@@ -1649,7 +2100,7 @@ fn sync_folder_deletion_completion_preserves_picker_draft_and_local_editor() {
     }))
     .unwrap();
     app.tick().unwrap();
-    let picker = app.sync_folders.as_ref().unwrap();
+    let picker = app.sync_settings.as_ref().unwrap();
     assert_eq!(picker.choices.len(), 2);
     assert!(picker.choices[0].selected);
     assert_eq!(picker.choices[1].id.as_deref(), Some(first));
@@ -1657,12 +2108,12 @@ fn sync_folder_deletion_completion_preserves_picker_draft_and_local_editor() {
     assert!(app.sync.saved_config().unwrap().unwrap() == before);
     assert_eq!(app.session.text, text);
     assert!(app.settings.notes_dir.join("00.txt").exists());
-    app.sync_folders.as_mut().unwrap().state.select(Some(1));
+    app.sync_settings.as_mut().unwrap().state.select(Some(1));
     let screen = sync_picker_screen(&mut app, 100, 24);
     assert!(screen.contains("Sync as New Folder"));
     assert!(!screen.contains("Removed from Sync"));
     key(&mut app, KeyCode::Char(' '));
-    assert!(!app.sync_folders.as_ref().unwrap().choices[1].selected);
+    assert!(!app.sync_settings.as_ref().unwrap().choices[1].selected);
     key(&mut app, KeyCode::Enter);
     let saved = app.sync.saved_config().unwrap().unwrap();
     assert!(saved.excluded_folders.contains(first));
@@ -1675,7 +2126,7 @@ fn sync_folder_resync_is_explicit_uses_new_identity_and_preserves_other_draft_to
     let temp = tempfile::tempdir().unwrap();
     let mut app = sync_folder_server_fixture(temp.path(), true);
     let first = "AAAAAAAAAAAAAAAAAAAAAA";
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     let before = app.sync.saved_config().unwrap().unwrap();
     key(&mut app, KeyCode::Char(' ')); // Select the unrelated Other folder in the draft.
     key(&mut app, KeyCode::Down); // The retained local-only folder is in the same list.
@@ -1686,7 +2137,7 @@ fn sync_folder_resync_is_explicit_uses_new_identity_and_preserves_other_draft_to
     assert!(sync_picker_screen(&mut app, 100, 24).contains("fresh folder and note identities"));
     key(&mut app, KeyCode::Tab);
     key(&mut app, KeyCode::Enter);
-    let picker = app.sync_folders.as_ref().unwrap();
+    let picker = app.sync_settings.as_ref().unwrap();
     assert!(!(0..picker.choices.len()).any(|i| picker.local_only(i)));
     assert!(picker.choices.iter().all(|c| c.selected));
     let state = app.sync.snapshot().unwrap().unwrap();
@@ -1713,7 +2164,7 @@ fn sync_folder_resync_is_explicit_uses_new_identity_and_preserves_other_draft_to
         .contains(new_id));
     assert!(app.settings.notes_dir.join("00.txt").exists());
     key(&mut app, KeyCode::Enter);
-    assert!(app.sync_folders.is_none());
+    assert!(app.sync_settings.is_some());
     assert!(app
         .sync
         .saved_config()
@@ -1729,7 +2180,7 @@ fn sync_folder_resync_rejects_a_stale_draft_without_resetting_local_identities()
     let mut app = sync_folder_server_fixture(temp.path(), true);
     let path = temp.path().join("config/sync/state.json");
     let before = fs::read(&path).unwrap();
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     let mut config = app.sync.saved_config().unwrap().unwrap();
     config.scopes = "openid changed-elsewhere".into();
     app.sync.configure(config.clone()).unwrap();
@@ -1738,7 +2189,7 @@ fn sync_folder_resync_rejects_a_stale_draft_without_resetting_local_identities()
     key(&mut app, KeyCode::Tab);
     key(&mut app, KeyCode::Enter);
     assert!(app
-        .sync_folders
+        .sync_settings
         .as_ref()
         .unwrap()
         .message
@@ -1753,16 +2204,16 @@ fn sync_folder_resync_rejects_a_stale_draft_without_resetting_local_identities()
 fn closing_a_busy_sync_folder_picker_does_not_cancel_or_lock_the_operation() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = sync_folder_server_fixture(temp.path(), false);
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     let (tx, rx) = std::sync::mpsc::channel();
     app.sync_job = Some(rx);
     app.sync_folder_deleting = true;
     app.sync_unlocked = true;
-    app.sync_folders.as_mut().unwrap().busy = true;
+    app.sync_settings.as_mut().unwrap().busy = true;
     key(&mut app, KeyCode::Esc);
-    assert!(app.sync_folders.is_none());
+    assert!(app.sync_settings.is_none());
     assert!(app.sync_job.is_some());
-    assert!(app.status.contains("not undone"));
+    assert!(app.status.contains("deletion continues"));
     tx.send(Err(std::io::Error::other("Deletion failed")))
         .unwrap();
     app.tick().unwrap();
@@ -1785,8 +2236,8 @@ fn sync_folder_hides_server_only_markers_and_rejects_unpublished_deletion() {
     state.bindings.remove("AAAAAAAAAAAAAAAAAAAAAA");
     fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
     let before = fs::read(&path).unwrap();
-    app.command("sync-folders").unwrap();
-    let picker = app.sync_folders.as_mut().unwrap();
+    open_sync_folders(&mut app);
+    let picker = app.sync_settings.as_mut().unwrap();
     assert!(picker
         .choices
         .iter()
@@ -1795,7 +2246,7 @@ fn sync_folder_hides_server_only_markers_and_rejects_unpublished_deletion() {
         .state
         .select(picker.choices.iter().position(|c| c.id.is_none()));
     key(&mut app, KeyCode::Char('d'));
-    let picker = app.sync_folders.as_ref().unwrap();
+    let picker = app.sync_settings.as_ref().unwrap();
     assert!(picker.confirmation.is_none());
     assert!(picker
         .message
@@ -1803,7 +2254,7 @@ fn sync_folder_hides_server_only_markers_and_rejects_unpublished_deletion() {
         .unwrap()
         .contains("not been published"));
     key(&mut app, KeyCode::Char('s'));
-    let picker = app.sync_folders.as_ref().unwrap();
+    let picker = app.sync_settings.as_ref().unwrap();
     assert!(picker.confirmation.is_none());
     assert!(picker
         .message
@@ -1821,9 +2272,9 @@ fn closed_deleted_folders_stay_hidden_until_reopened_without_forgetting_history(
     let journal = fs::read(&path).unwrap();
     let closed = app.settings.notes_dir.clone();
     app.settings.note_folders.retain(|p| p != &closed);
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     assert!(!app
-        .sync_folders
+        .sync_settings
         .as_ref()
         .unwrap()
         .choices
@@ -1831,8 +2282,8 @@ fn closed_deleted_folders_stay_hidden_until_reopened_without_forgetting_history(
         .any(|c| c.id.as_deref() == Some("AAAAAAAAAAAAAAAAAAAAAA")));
     key(&mut app, KeyCode::Esc);
     app.settings.add_folder(closed.clone(), false);
-    app.command("sync-folders").unwrap();
-    let picker = app.sync_folders.as_ref().unwrap();
+    open_sync_folders(&mut app);
+    let picker = app.sync_settings.as_ref().unwrap();
     let index = picker
         .choices
         .iter()
@@ -1850,8 +2301,8 @@ fn sync_folder_hides_deleted_identities_when_their_local_directory_is_unavailabl
     let journal = fs::read(&path).unwrap();
     let backup = temp.path().join("retained-files");
     fs::rename(&app.settings.notes_dir, &backup).unwrap();
-    app.command("sync-folders").unwrap();
-    let picker = app.sync_folders.as_ref().unwrap();
+    open_sync_folders(&mut app);
+    let picker = app.sync_settings.as_ref().unwrap();
     assert_eq!(picker.choices.len(), 1);
     assert_eq!(picker.choices[0].name, "Other");
     assert!(!picker.local_only(0));
@@ -1869,25 +2320,22 @@ fn sync_folder_checklist_rejects_stale_configuration_and_missing_new_directories
     configure_sync_fixture(&mut app, "openid offline_access").unwrap();
     let missing = temp.path().join("missing");
     app.settings.add_folder(missing, false);
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Char(' '));
     let before = app.sync.saved_config().unwrap().unwrap();
-    assert!(app
-        .key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .is_err());
-    assert!(app.sync_folders.is_some());
+    key(&mut app, KeyCode::Enter);
+    assert!(app.sync_settings.as_ref().unwrap().message.is_some());
+    assert!(app.sync_settings.is_some());
     assert!(app.sync.saved_config().unwrap().unwrap() == before);
     key(&mut app, KeyCode::Esc);
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     let mut changed = before;
     changed.scopes = "openid updated".into();
     app.sync.configure(changed.clone()).unwrap();
-    let error = app
-        .key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap_err();
-    assert!(error.to_string().contains("configuration changed"));
-    assert!(app.sync_folders.is_some());
+    key(&mut app, KeyCode::Enter);
+    assert!(app.status.contains("configuration changed"));
+    assert!(app.sync_settings.is_some());
     assert!(app.sync.saved_config().unwrap().unwrap() == changed);
 }
 
@@ -1924,8 +2372,8 @@ fn sync_folder_checklist_preserves_remote_ids_mappings_and_account_binding() {
     let path = temp.path().join("config/sync/state.json");
     let original = serde_json::to_vec(&state).unwrap();
     fs::write(&path, &original).unwrap();
-    app.command("sync-folders").unwrap();
-    let picker = app.sync_folders.as_mut().unwrap();
+    open_sync_folders(&mut app);
+    let picker = app.sync_settings.as_mut().unwrap();
     assert_eq!(picker.choices.len(), 2);
     let index = picker
         .choices
@@ -1945,8 +2393,8 @@ fn sync_folder_checklist_preserves_remote_ids_mappings_and_account_binding() {
     assert_eq!(saved.issuer, config.issuer);
     assert_eq!(fs::read(&path).unwrap(), original);
     assert!(app.settings.notes_dir.join("00.txt").exists());
-    app.command("sync-folders").unwrap();
-    let picker = app.sync_folders.as_mut().unwrap();
+    open_sync_folders(&mut app);
+    let picker = app.sync_settings.as_mut().unwrap();
     for choice in &mut picker.choices {
         assert_eq!(choice.selected, choice.id.as_ref() == Some(&remote));
         choice.selected = choice.id.as_ref() == Some(&mapped);
@@ -1969,15 +2417,15 @@ fn sync_folder_checklist_mouse_scrolling_resize_and_no_mouse_are_safe() {
         fs::create_dir(&path).unwrap();
         app.settings.add_folder(path, false);
     }
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     render_app(&mut app, 80, 14);
-    let list = app.sync_folders.as_ref().unwrap().area;
+    let list = app.sync_settings.as_ref().unwrap().area;
     for _ in 0..5 {
         app.mouse(mouse(MouseEventKind::ScrollDown, list.x + 1, list.y))
             .unwrap();
         render_app(&mut app, 80, 14);
     }
-    let picker = app.sync_folders.as_ref().unwrap();
+    let picker = app.sync_settings.as_ref().unwrap();
     let index = picker.state.offset();
     assert!(index > 0);
     app.mouse(mouse(
@@ -1986,7 +2434,7 @@ fn sync_folder_checklist_mouse_scrolling_resize_and_no_mouse_are_safe() {
         list.y,
     ))
     .unwrap();
-    assert!(app.sync_folders.as_ref().unwrap().choices[index].selected);
+    assert!(app.sync_settings.as_ref().unwrap().choices[index].selected);
     app.mouse_enabled = false;
     app.mouse(mouse(
         MouseEventKind::Down(MouseButton::Left),
@@ -1994,18 +2442,18 @@ fn sync_folder_checklist_mouse_scrolling_resize_and_no_mouse_are_safe() {
         list.y,
     ))
     .unwrap();
-    assert!(app.sync_folders.as_ref().unwrap().choices[index].selected);
+    assert!(app.sync_settings.as_ref().unwrap().choices[index].selected);
     for (width, height) in [(55, 10), (20, 5), (120, 30)] {
         render_app(&mut app, width, height);
     }
     key(&mut app, KeyCode::Char('i'));
-    assert!(app.sync_folders.as_ref().unwrap().details);
+    assert!(app.sync_settings.as_ref().unwrap().details);
     key(&mut app, KeyCode::PageDown);
     render_app(&mut app, 55, 10);
-    assert!(app.sync_folders.as_ref().unwrap().details_scroll > 0);
+    assert!(app.sync_settings.as_ref().unwrap().details_scroll > 0);
     key(&mut app, KeyCode::Esc);
-    assert!(app.sync_folders.is_some());
-    assert!(!app.sync_folders.as_ref().unwrap().details);
+    assert!(app.sync_settings.is_some());
+    assert!(!app.sync_settings.as_ref().unwrap().details);
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.sync.saved_config().unwrap().unwrap().folders.len(), 1);
 }
@@ -2015,16 +2463,12 @@ fn sync_folder_checklist_pauses_automatic_sync_until_closed() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = app(temp.path());
     configure_sync_fixture(&mut app, "openid offline_access").unwrap();
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     app.sync_unlocked = true;
     app.sync_last = std::time::Instant::now() - std::time::Duration::from_secs(60);
     app.tick().unwrap();
     assert!(app.sync_job.is_none());
-    assert!(app
-        .command("sync")
-        .unwrap_err()
-        .to_string()
-        .contains(":sync-folders"));
+    assert!(app.sync_settings.is_some());
     app.sync_unlocked = false;
     key(&mut app, KeyCode::Esc);
 }
@@ -2046,13 +2490,13 @@ fn sync_folder_checklist_deduplicates_directory_aliases_without_moving_notes() {
     app.settings
         .folder_colors
         .insert(original.clone(), "#aabbcc".into());
-    app.command("sync-folders").unwrap();
-    assert_eq!(app.sync_folders.as_ref().unwrap().choices.len(), 1);
-    assert_eq!(app.sync_folders.as_ref().unwrap().color(0), "#aabbcc");
+    open_sync_folders(&mut app);
+    assert_eq!(app.sync_settings.as_ref().unwrap().choices.len(), 1);
+    assert_eq!(app.sync_settings.as_ref().unwrap().color(0), "#aabbcc");
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Enter);
     assert!(app.sync.saved_config().unwrap().unwrap().folders.is_empty());
-    app.command("sync-folders").unwrap();
+    open_sync_folders(&mut app);
     key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Enter);
     assert_eq!(
@@ -2351,7 +2795,7 @@ fn command_completion_cycles_both_directions_and_never_executes() {
     key(&mut app, KeyCode::Tab);
     assert_eq!(app.prompt.as_ref().unwrap().text, "refresh");
     key(&mut app, KeyCode::Tab);
-    assert_eq!(app.prompt.as_ref().unwrap().text, "reload");
+    assert_eq!(app.prompt.as_ref().unwrap().text, "refresh!");
     key(&mut app, KeyCode::BackTab);
     assert_eq!(app.prompt.as_ref().unwrap().text, "refresh");
     assert_eq!(app.focus, Focus::Notes);
@@ -2381,19 +2825,13 @@ fn completion_handles_options_colors_numbers_and_no_matches() {
         candidates("set folder-width 3", 2, root, root).unwrap(),
         ["set folder-width 30"]
     );
-    assert_eq!(
-        candidates("folder-color preset-11", 2, root, root).unwrap(),
-        ["folder-color preset-11"]
-    );
+    assert_eq!(crate::completion::colors("preset-11"), ["preset-11"]);
     assert_eq!(candidates("move 2", 3, root, root).unwrap(), ["move 2"]);
     assert_eq!(
-        candidates("folder-open 2", 3, root, root).unwrap(),
-        ["folder-open 2"]
+        crate::completion::folders("2", 3, root, root).unwrap(),
+        ["2"]
     );
-    assert_eq!(
-        candidates("sync-auto-download of", 3, root, root).unwrap(),
-        ["sync-auto-download off"]
-    );
+    assert_eq!(candidates("sync", 3, root, root).unwrap(), ["sync"]);
     assert!(candidates("not-a-command", 0, root, root)
         .unwrap()
         .is_empty());
@@ -2416,8 +2854,8 @@ fn path_completion_supports_spaces_unicode_home_and_unique_directory_descent() {
     fs::create_dir(root.join("folder λ with spaces/child")).unwrap();
     fs::write(root.join("file.txt"), "keep").unwrap();
     assert_eq!(
-        candidates("folder-open fol", 0, root, root).unwrap(),
-        ["folder-open folder λ with spaces/"]
+        candidates("move fol", 0, root, root).unwrap(),
+        ["move folder λ with spaces/"]
     );
     assert!(candidates("move file", 0, root, root).unwrap().is_empty());
     assert_eq!(
@@ -2425,13 +2863,33 @@ fn path_completion_supports_spaces_unicode_home_and_unique_directory_descent() {
         ["saveas file.txt"]
     );
     assert_eq!(
-        candidates("folder-open ~/fol", 0, root, root).unwrap(),
-        ["folder-open ~/folder λ with spaces/"]
+        crate::completion::folders("~/fol", 0, root, root).unwrap(),
+        ["~/folder λ with spaces/"]
     );
     let mut state = Completion::default();
-    let mut text = "folder-open fol".to_owned();
+    let mut text = "move fol".to_owned();
     state.cycle(&mut text, false, 0, root, root).unwrap();
     state.cycle(&mut text, false, 0, root, root).unwrap();
-    assert_eq!(text, "folder-open folder λ with spaces/child/");
+    assert_eq!(text, "move folder λ with spaces/child/");
+
+    let mut app = app(root);
+    open_sync_folders(&mut app);
+    key(&mut app, KeyCode::Char('f'));
+    choose_local_folder_action(&mut app, LocalFolderAction::OpenDirectory);
+    app.paste("~/fol");
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.prompt.as_ref().unwrap().text, "~/folder λ with spaces/");
+    assert!(sync_picker_screen(&mut app, 100, 25).contains("~/folder λ with spaces/"));
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.prompt.as_ref().unwrap().text,
+        "~/folder λ with spaces/child/"
+    );
+    assert_eq!(app.settings.note_folders.len(), 1);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.settings.notes_dir,
+        fs::canonicalize(root.join("folder λ with spaces/child")).unwrap()
+    );
     assert_eq!(fs::read_to_string(root.join("file.txt")).unwrap(), "keep");
 }

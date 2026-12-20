@@ -150,9 +150,11 @@ fn only_successful_unlocks_save_and_unchecked_unlocks_forget() {
     );
     drop(value);
     let config = std::fs::read_to_string(f.service.root.join("config.json")).unwrap();
-    let journal = std::fs::read_to_string(f.service.root.join("state.json")).unwrap();
+    let journal = std::fs::read(f.service.root.join("state.json")).unwrap();
     assert!(!config.contains("long password"));
-    assert!(!journal.contains("long password"));
+    assert!(!journal
+        .windows(b"long password".len())
+        .any(|bytes| bytes == b"long password"));
     c.unlock_vault(
         &f.account,
         &f.vault,

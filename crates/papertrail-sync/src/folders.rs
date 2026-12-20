@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     pub path: PathBuf,
     pub managed: bool,
@@ -28,7 +28,7 @@ pub struct Binding {
     pub observed_label: Option<String>,
     pub observed_color: Option<String>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct LegacyNote {
     pub id: String,
     pub filename: String,

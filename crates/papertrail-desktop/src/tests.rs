@@ -460,8 +460,10 @@ fn current_line_highlight_in_current_theme(d: &Rc<Desktop>) {
     );
     let width = d.view.width() as usize;
     let changed_rows: Vec<_> = shown
-        .chunks_exact(4)
-        .zip(hidden.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(hidden.as_chunks::<4>().0)
         .enumerate()
         .filter(|(_, (a, b))| a != b)
         .map(|(pixel, _)| pixel / width)

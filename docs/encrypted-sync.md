@@ -28,16 +28,17 @@ through UniFFI.
 Sync is opt-in for explicitly selected folders. GTK Configure Sync is prefilled and
 lists local/known remote folders with selection checkboxes and directory mapping
 buttons. Configuration lives in `sync/config.json` beside the chosen settings
-file. The local `sync/state.json`
-is outside note folders, because existing listing treats every regular file as a
-note. It holds opaque-ID/path mappings, plaintext comparison baselines, known
-revision digests, pending writes/downloads, and high-water marks. It is private
-local data, **not** a server upload or an encrypted export. Do not casually delete
-it: that also discards rollback knowledge and file identities.
-The local journal is version 4 and configuration version 2. V1–V3 journals upgrade
-without resetting IDs/checkpoints. Update desktop, TUI, and iOS when sharing a
-profile; older clients fail closed instead of dropping folder mappings or deferred
-revisions. **Upgrade the server first:** it must accept v2 encrypted revisions.
+file. The client journal at `sync/state.json` lives outside the note folders.
+It holds opaque-ID/path mappings, plaintext comparison baselines, known
+revision digests, pending writes/downloads, and high-water marks. SQLite stores
+those records separately so a sync checkpoint updates only the changed records.
+The journal is private local data. Deleting it also discards rollback knowledge
+and file identities.
+When sync first saves, the client atomically replaces an existing JSON journal
+at the same path with its SQLite equivalent, preserving IDs, checkpoints, and
+pending operations. Configuration remains version 2. Update every client that
+opens the profile. Older builds cannot read the SQLite journal.
+**Upgrade the server first:** it must accept v2 encrypted revisions.
 
 V4 journals conflict-copy identity, content, and destination before publishing
 files, so interrupted retries reuse the same copy. Collision-avoidance filenames
@@ -68,30 +69,18 @@ Status appears directly in the menu/tooltip without a duplicate
 status dialog. The circular-arrow icon rotates while working, stopping when done
 or on failure; disabled system animations are respected. Menus stay accessible.
 
-TUI:
-
-```text
-:sync-configure https://sync.example
-# Review the displayed sync server and identity provider; type yes to trust it.
-:login-start
-# Open the displayed verification URL/code on another device. No SSH browser needed.
-:vault-create
-# Save the displayed recovery key, then type yes at the confirmation prompt.
-:vault-unlock
-:sync
-:sync-status
-:vault-recover
-:vault-change-passphrase
-:vault-lock
-:login-sign-out
-```
+TUI: Open `:sync` to enter the HTTPS server URL, select folders, and save.
+Review the identity-provider URL and type `yes` to confirm. Choose **Sign In
+with Device Code** or **Sign In with Local Browser**, then unlock or create
+the vault. The same window contains **Sync Now**, **Refresh Status**, and the
+vault and account actions.
 
 Secrets use masked prompts, never command arguments or command completion/history.
-TUI `:login-start` uses discovered RFC 8628 device authorization. The verification URL
-and short-lived **user code** appear only in the current UI, not the high-entropy
-device code or tokens. `:login-show` expands the instructions; `:login-cancel` or
-Ctrl-C cancels without losing edits. `:login-browser` explicitly selects the local
-browser/PKCE alternative. GTK keeps browser/PKCE sign-in. See [SSH setup](tui.md#device-code-sign-in-including-ssh).
+The TUI's **Sign In with Device Code** action uses discovered RFC 8628 device
+authorization. The window shows the verification URL and short-lived user code.
+Choose **Show Verification URL and Code** to reopen the instructions.
+**Cancel Operation** or Ctrl-C cancels without losing edits.
+**Sign In with Local Browser** uses browser/PKCE, as does GTK's sign-in. See [SSH setup](tui.md#device-code-sign-in-including-ssh).
 New passphrases require at least 16 characters; prefer several randomly chosen
 words. GTK requires confirmation of newly entered passphrases. The TUI
 currently prompts once, so verify the passphrase carefully before setup.
@@ -116,9 +105,9 @@ the authenticated account and current vault version. Without a saved password,
 unlock manually. An unavailable/locked keyring, expired login, changed password or
 offline server produces a status message, not a browser launch or repeated password
 dialog; manual sign-in/unlock remains available. Startup restoration is asynchronous.
-Lock Vault / `:vault-lock` drops the in-memory key and prevents automatic unlocking for
+**Lock Vault** drops the in-memory key and prevents automatic unlocking for
 the rest of that session, retaining the saved password for the next launch.
-Sign Out / `:login-sign-out` removes both saved login and encryption credentials.
+**Sign Out** removes both saved login and encryption credentials.
 SSH/headless TUI sessions never read or save desktop credentials and continue to
 use manual, session-only login/unlock.
 
@@ -149,10 +138,10 @@ Local saves continue without network access.
 
 Application renames retain opaque note identity via local mapping updates. External
 renames cannot be identified reliably without filesystem metadata: they may appear
-as a deletion plus creation. **Close Folder** (TUI: `:folder-close`) removes the
+as a deletion plus creation. **Close Folder** (TUI: **Close Local Folder and Pause Sync**) removes the
 bookmark and pauses that folder's sync on this device. Local files, server data,
 other devices, stable IDs and pending edits are kept. Reopening the folder only
-restores local access: explicitly check it again in Configure Sync / `:sync-folders`
+restores local access: explicitly check it again in Configure Sync or the **Folders** section of `:sync`
 to resume syncing. Closing is not a remote deletion;
 an unavailable selected folder stops sync rather than uploading deletions. Symlinks
 are not imported by the sync scanner. Initial import of an existing second working
@@ -234,7 +223,7 @@ local notes, or publish unrelated pending uploads or folder drafts. History
 validation, confirmed legacy membership, and the atomic server checkpoint remain
 required. Deletion does not interrupt an already running sync operation.
 
-In TUI **`:sync-folders`**, press **`d`/Delete** on a published folder, then explicitly
+In the TUI **Folders** section of **`:sync`**, press **`d`/Delete** on a published folder, then explicitly
 select **Delete from Server** in the confirmation (Cancel is the default).
 Opened retained local folders stay in the same list marked **local**; **`s`** offers
 **Sync as New Folder** for those rows.
@@ -293,24 +282,17 @@ Sync. Explicit confirmation publishes the encrypted assignment for subsequent de
 Name/color conflicts keep local directories intact and require acknowledging remote
 metadata in Configure Sync; rename again afterward if a different global name is wanted.
 
-TUI: `:sync-folders` opens an interactive checklist for local and known remote
-collections. Space/click toggles, Enter saves, and Esc cancels; `i` shows full
-folder names, local paths and opaque IDs. Selection changes never delete notes.
-Mapping and migration commands remain available where the picker has no equivalent:
-
-```text
-:sync-folders
-:sync-download-dir /absolute/download/root
-:sync-auto-download off
-:sync-map-folder FOLDER_ID '/absolute/local/directory'
-:sync-map-legacy NOTE_ID FOLDER_ID
-:sync-accept-remote FOLDER_ID
-```
+TUI: Open `:sync` and select **Folders** to see local and known remote
+collections. Space or click toggles selection and `i` shows full folder
+details. Use `m` to map a folder to a device-local directory or `a` to review
+a name/color conflict. The connection section has the download directory,
+automatic download policy, and any pending legacy assignments. Enter on the
+folder list saves the configuration, and Esc closes it.
 
 ## Authentication, HTTPS, and secure storage
 
 Account login and vault unlock are separate. New GTK setup discovers authentication
-from the sync server by default; TUI uses `:sync-configure HTTPS_SERVER`. Clients
+from the sync server by default. In the TUI, enter the server URL in `:sync`. Clients
 fetch the public `GET /v1/auth/config`, validate its settings, then fetch the issuer's
 standard OIDC discovery metadata and require an **exact** issuer match. The public
 response contains only:
@@ -368,15 +350,16 @@ and do not replace signature, issuer, audience, time or account-authorization ch
 Treat the sync server's advertised identity provider as untrusted. Before first
 authentication, GTK/TUI display both URLs and require explicit confirmation. TUI
 requires `yes`; Esc or any other answer rejects. Discovery can be cancelled without
-saving configuration (TUI: `:sync-discovery-cancel`). The accepted server/issuer pair
+saving configuration through **Cancel Operation**. The accepted server/issuer pair
 is persisted in the profile's `sync/config.json`; `issuer` is the trust pin, not a
 value that runtime discovery may overwrite. A previously explicit manual issuer
 for the same server also represents an existing trust decision.
 
 The same accepted issuer continues automatically. Discovery mode rechecks advertised
 settings before authentication, refresh and authenticated sync operations. An issuer
-change stops those operations with instructions to review Configure Sync (TUI:
-`:sync-configure SERVER`); no new issuer is accepted without confirmation. Native
+change stops those operations until configuration is reviewed. In the TUI,
+open `:sync`, confirm the **Server URL**, and save to review authentication again.
+A new issuer requires explicit confirmation. Native
 client ID/scope changes also require explicitly reviewing configuration. Non-interactive
 shared-client calls reject changes rather than prompting or accepting them.
 
@@ -406,13 +389,12 @@ API returns the access token's validated `(iss, sub)` identity.
 
 GTK opens browser login through the native GTK URI launcher on its main thread,
 including portal dispatch inside Flatpak, and reports discovery/launch/callback
-stages in the sync menu. Linux TUI `:login-browser` uses `xdg-open` (from
+stages in the sync menu. The TUI’s local browser sign-in uses `xdg-open` on Linux (from
 `xdg-utils`) and checks its exit status; failed launch requests do not silently
 become a three-minute wait for a callback. Browser dispatch has a 30-second
 timeout and remains cancellable in GTK. Desktop-launcher output and OAuth URLs
 are not included in error messages.
-TUI `:login-start` is device-code authentication: it does not visit or serve this
-loopback callback page, even after successful approval in a browser.
+TUI device-code sign-in uses the provider’s verification page and polls for approval.
 
 Linux browser login registers `http://127.0.0.1:{ephemeral-port}/callback` per RFC 8252.
 The branded callback page includes the embedded Paper Trail logo and light/dark

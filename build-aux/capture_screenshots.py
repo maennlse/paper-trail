@@ -378,11 +378,11 @@ def capture(root: Path, home: Path, output: Path, editor: str = "builtin") -> No
                         ],
                         check=True,
                     )
-                    terminal.feed_child(command_prefix + b"sync-folders\r")
+                    terminal.feed_child(command_prefix + b"sync\r\t")
                     state.update(phase="picker", until=now + 30)
                 elif (
                     phase == "picker"
-                    and "Sync folders" in text
+                    and "Encrypted Sync · Folders" in text
                     and "Enter save" in text
                 ):
                     state.update(phase="sync", after=now + 0.3)

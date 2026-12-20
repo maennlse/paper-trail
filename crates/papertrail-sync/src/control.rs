@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Frontend-independent worker. Secret prompts remain in the native frontend.
 pub use crate::auth::device::Cancellation;
+pub use crate::engine::{SyncCounts, SyncPhase};
 use crate::{
     auth::{self, Tokens},
     credentials::{self, Remembered},
@@ -18,6 +19,7 @@ use std::{
         mpsc::{self, Receiver},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
@@ -116,6 +118,17 @@ pub struct Outcome {
     pub settings_update: Option<(Box<Settings>, Box<Settings>)>,
     pub local_changed: bool,
 }
+pub enum SyncEvent {
+    Progress(SyncPhase),
+    Completed(SyncCompletion),
+}
+
+pub struct SyncCompletion {
+    pub finished_at: chrono::DateTime<chrono::Local>,
+    pub duration: Duration,
+    pub counts: SyncCounts,
+}
+
 struct PendingVault {
     vault: Vault,
     key: Secret,
@@ -390,13 +403,7 @@ impl Service {
         Ok(choices)
     }
     pub fn snapshot(&self) -> io::Result<Option<crate::engine::State>> {
-        match std::fs::read(self.root.join("state.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|_| error("Invalid sync journal")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+        crate::journal::Journal::snapshot(&self.root.join("state.json"))
     }
     pub fn accept_remote_folder(&self, id: &str, settings: &Settings) -> io::Result<()> {
         let _control = self
@@ -638,6 +645,16 @@ impl Service {
         command: Command,
         cancel: Cancellation,
     ) -> Receiver<io::Result<Outcome>> {
+        self.submit_observed(command, cancel, |_| {})
+    }
+
+    /// Observe sync work on the worker thread. Callbacks should return promptly.
+    pub fn submit_observed(
+        &self,
+        command: Command,
+        cancel: Cancellation,
+        report: impl Fn(SyncEvent) + Send + 'static,
+    ) -> Receiver<io::Result<Outcome>> {
         let (tx, rx) = mpsc::channel();
         let service = self.clone();
         std::thread::spawn(move || {
@@ -646,7 +663,7 @@ impl Service {
                 .lock()
                 .map_err(|_| error("Sync worker unavailable"))
                 .and_then(|mut c| {
-                    let result = c.execute_cancellable(command, &cancel);
+                    let result = c.execute_cancellable(command, &cancel, report);
                     // Errors may still have restored a session, or completed
                     // local sign-out before a credential-store removal failed.
                     service.publish_session_state(&c);
@@ -801,12 +818,13 @@ impl Control {
     }
     #[cfg(test)]
     fn execute(&mut self, command: Command) -> io::Result<Outcome> {
-        self.execute_cancellable(command, &Cancellation::default())
+        self.execute_cancellable(command, &Cancellation::default(), |_| {})
     }
     fn execute_cancellable(
         &mut self,
         command: Command,
         operation: &Cancellation,
+        report: impl Fn(SyncEvent),
     ) -> io::Result<Outcome> {
         check_cancelled(operation)?;
         let (command, remember) = match command {
@@ -869,6 +887,10 @@ impl Control {
             outcome.message =
                 "Automatic unlock disabled for this session; sign in/unlock manually".into();
             return Ok(outcome);
+        }
+        let started = Instant::now();
+        if matches!(command, Command::Sync { .. }) {
+            report(SyncEvent::Progress(SyncPhase::Connecting));
         }
         let config = self.config()?;
         if matches!(command, Command::Status) {
@@ -1153,15 +1175,28 @@ impl Control {
                     api: &api,
                     cancel: operation,
                 };
-                let result = engine.run(&remote, &config, key, &settings, &protected);
+                let result = engine.run_with_progress(
+                    &remote,
+                    &config,
+                    key,
+                    &settings,
+                    &protected,
+                    |phase| {
+                        report(SyncEvent::Progress(phase));
+                    },
+                );
                 // A cancelled run may already have applied complete pages. Merge
                 // their metadata and refresh the UI just as for a completed run.
-                let cancelled = result
-                    .as_ref()
-                    .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted);
-                outcome.message = match result {
-                    Ok(message) => message,
-                    Err(_) if cancelled => "Sync cancelled; completed changes retained".into(),
+                let counts = match result {
+                    Ok(counts) => {
+                        outcome.message = engine.sync_message(&counts);
+                        report(SyncEvent::Progress(SyncPhase::Finishing));
+                        Some(counts)
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                        outcome.message = "Sync cancelled; completed changes retained".into();
+                        None
+                    }
                     Err(e) => return Err(e),
                 };
                 outcome.local_changed = engine.local_changed;
@@ -1200,6 +1235,13 @@ impl Control {
                     }
                 }
                 outcome.synced = true;
+                if let Some(counts) = counts {
+                    report(SyncEvent::Completed(SyncCompletion {
+                        finished_at: chrono::Local::now(),
+                        duration: started.elapsed(),
+                        counts,
+                    }));
+                }
             }
             _ => unreachable!(),
         }

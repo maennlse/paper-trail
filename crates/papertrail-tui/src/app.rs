@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod sync_settings;
+
 use crate::{
     config::{EditorBackend, Paths, Preferences},
     editor::{Editor, Mode},
+    sync_settings::SyncSettings,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use papertrail_core::{note::sort_notes, Note, Session, Settings, Store};
@@ -9,7 +12,10 @@ use papertrail_storage::{
     startup::{check_notes_folder, prepare_startup_folder},
     Repository, SettingsFile,
 };
-use papertrail_sync::control::{Command as SyncCommand, Outcome, PassphraseAction, Service};
+use papertrail_sync::control::{
+    Cancellation, Command as SyncCommand, Outcome, PassphraseAction, Service, SyncCompletion,
+    SyncEvent, SyncPhase,
+};
 use ratatui::{
     layout::{Position, Rect},
     widgets::ListState,
@@ -41,6 +47,11 @@ pub enum PromptKind {
     ChangePassphrase,
     ConfirmRecovery,
     ConfirmIssuer,
+    SyncServer,
+    SyncDownloadDirectory,
+    SyncFolderPath,
+    OpenLocalFolder,
+    LocalFolderColor,
 }
 impl PromptKind {
     pub fn secret(self) -> bool {
@@ -70,6 +81,11 @@ pub struct App {
     pub(crate) sync_restoring: bool,
     pub(crate) sync_folder_deleting: bool,
     pub sync_unlocked: bool,
+    pub sync_status: String,
+    sync_cancel: Option<Cancellation>,
+    pub(crate) sync_events: Option<std::sync::mpsc::Receiver<SyncEvent>>,
+    sync_phase: Option<SyncPhase>,
+    pub(crate) last_successful_sync: Option<SyncCompletion>,
     pub sync_last: Instant,
     pub recovery_key: Option<Zeroizing<String>>,
     pub device_prompt: Option<papertrail_sync::auth::device::Prompt>,
@@ -91,7 +107,7 @@ pub struct App {
     pub note_index: usize,
     pub folder_index: usize,
     pub folder_all_selected: bool,
-    pub sync_folders: Option<crate::sync_folders::Picker>,
+    pub sync_settings: Option<SyncSettings>,
     pub all: bool,
     pub focus: Focus,
     pub prompt: Option<Prompt>,
@@ -100,7 +116,6 @@ pub struct App {
     pub status: String,
     pub help: bool,
     pub quit: bool,
-    pub external: bool,
     pub autosave_paused: bool,
     pub help_scroll: u16,
     pub mouse_enabled: bool,
@@ -140,6 +155,11 @@ impl App {
             sync_restoring: false,
             sync_folder_deleting: false,
             sync_unlocked: false,
+            sync_status: String::new(),
+            sync_cancel: None,
+            sync_events: None,
+            sync_phase: None,
+            last_successful_sync: None,
             sync_last: Instant::now(),
             recovery_key: None,
             device_prompt: None,
@@ -153,7 +173,7 @@ impl App {
                 .position(|p| *p == settings.notes_dir)
                 .unwrap_or(0),
             folder_all_selected: false,
-            sync_folders: None,
+            sync_settings: None,
             settings,
             home: paths.home,
             baseline,
@@ -173,7 +193,6 @@ impl App {
             status: "? help | Tab panes | : commands".into(),
             help: false,
             quit: false,
-            external: false,
             autosave_paused: false,
             help_scroll: 0,
             mouse_enabled: !paths.no_mouse,
@@ -186,7 +205,7 @@ impl App {
         app.refresh()?;
         if let Some(recovery) = recovery {
             app.status = format!(
-                "Folder unavailable: {}. Using {}. :folder-open PATH to restore access.",
+                "Folder unavailable: {}. Using {}. Use :sync → Folders → Local folders to restore access.",
                 recovery.unavailable.display(),
                 recovery.fallback.display()
             );
@@ -244,16 +263,20 @@ impl App {
         sort_notes(&mut notes, &self.settings.pinned_notes);
         notes.dedup_by(|a, b| a.path == b.path);
         self.notes = notes;
-        self.note_index = previous
-            .and_then(|p| self.notes.iter().position(|n| n.path == p))
-            .unwrap_or(self.note_index)
-            .min(self.notes.len().saturating_sub(1));
         if !unavailable.is_empty() {
             self.status = format!(
-                "{} unavailable folder(s); :folder-open PATH to restore access",
+                "{} unavailable folder(s). Use :sync → Folders → Local folders to restore access",
                 unavailable.len()
             );
         }
+        self.reconcile_note_selection(previous.as_deref())
+    }
+
+    fn reconcile_note_selection(&mut self, previous: Option<&Path>) -> io::Result<()> {
+        self.note_index = previous
+            .and_then(|path| self.notes.iter().position(|note| note.path == path))
+            .unwrap_or(self.note_index)
+            .min(self.notes.len().saturating_sub(1));
         if self.focus == Focus::Notes {
             self.preview_selected()?;
         } else if let Some(path) = self.session.current.as_ref().map(|n| &n.path) {
@@ -287,30 +310,63 @@ impl App {
         }
         Ok(())
     }
-    pub fn tick(&mut self) -> io::Result<()> {
-        self.poll_neovim()?;
-        self.sync_poll()?;
+    pub fn tick(&mut self) -> io::Result<bool> {
+        let mut redraw = self.poll_neovim()?;
+        redraw |= self.sync_poll()?;
         if self.sync_unlocked
             && self.sync_job.is_none()
-            && self.sync_folders.is_none()
+            && self.sync_settings.is_none()
             && self.prompt.is_none()
             && self.sync_last.elapsed() > std::time::Duration::from_secs(30)
         {
             self.sync_now()?;
+            redraw = true;
         }
         if self.sync_blocks_input() {
-            return Ok(());
+            return Ok(redraw);
         }
         if !self.autosave_paused && self.session.save_due(Instant::now()) {
             if let Err(error) = self.flush_observed() {
                 self.autosave_paused = true;
                 return Err(error);
             }
-            self.refresh()?;
+            self.update_saved_note()?;
             self.status = "Saved".into();
+            redraw = true;
         }
-        Ok(())
+        Ok(redraw)
     }
+    fn update_saved_note(&mut self) -> io::Result<()> {
+        let Some(saved) = &self.session.current else {
+            return Ok(());
+        };
+        let previous = self
+            .notes
+            .get(self.note_index)
+            .map(|note| note.path.clone());
+        let visible = saved.path.parent().is_some_and(|folder| {
+            if self.all || !self.query.is_empty() {
+                self.settings.note_folders.iter().any(|path| path == folder)
+            } else {
+                folder == self.settings.notes_dir
+            }
+        }) && (self.query.is_empty() || saved.matches(&self.query));
+        self.notes.retain(|note| note.path != saved.path);
+        if visible {
+            let body = saved.body.as_deref().unwrap_or_default();
+            let end = body
+                .char_indices()
+                .nth(papertrail_storage::SUMMARY_CHAR_LIMIT)
+                .map_or(body.len(), |(offset, _)| offset);
+            let mut summary =
+                Note::from_text(saved.path.clone(), body[..end].to_owned(), saved.modified);
+            summary.body = None;
+            self.notes.push(summary);
+        }
+        sort_notes(&mut self.notes, &self.settings.pinned_notes);
+        self.reconcile_note_selection(previous.as_deref())
+    }
+
     fn sync_edit(&mut self) {
         let text = self.editor.text();
         if text != self.session.text {
@@ -342,7 +398,7 @@ impl App {
             candidate.mark_dirty()?;
         }
         self.neovim = Some(candidate);
-        self.poll_neovim()
+        self.poll_neovim().map(|_| ())
     }
     fn load_neovim_note(&mut self) {
         let result = if let Some(neovim) = &mut self.neovim {
@@ -382,11 +438,12 @@ impl App {
         }
         Ok(())
     }
-    pub(crate) fn poll_neovim(&mut self) -> io::Result<()> {
+    pub(crate) fn poll_neovim(&mut self) -> io::Result<bool> {
         let Some(neovim) = &mut self.neovim else {
-            return Ok(());
+            return Ok(false);
         };
         let update = neovim.poll();
+        let redraw = update.redraw || !update.events.is_empty();
         let mut failed = None;
         for event in update.events {
             match event {
@@ -442,15 +499,18 @@ impl App {
             self.neovim = None;
             self.autosave_paused = true;
             self.focus = Focus::Notes;
-            return Err(io::Error::other("Neovim closed. Latest observed edits are retained; F2 :w saves, :reload! discards, or Enter restarts Neovim"));
+            return Err(io::Error::other("Neovim closed. Latest observed edits are retained; F2 :w saves, :refresh! discards, or Enter restarts Neovim"));
         }
         if let Some(error) = failed {
             return Err(io::Error::other(error));
         }
-        Ok(())
+        Ok(redraw)
     }
     pub fn paste(&mut self, text: &str) {
-        if self.sync_blocks_input() || self.device_details || self.sync_folders.is_some() {
+        if self.sync_blocks_input()
+            || self.device_details
+            || (self.sync_settings.is_some() && self.prompt.is_none())
+        {
             return;
         }
         if let Some(prompt) = &mut self.prompt {
@@ -553,6 +613,100 @@ impl App {
         self.refresh()
     }
 
+    fn open_folder_bookmark(&mut self, folder: PathBuf) -> io::Result<()> {
+        self.flush()?;
+        check_notes_folder(&folder)?;
+        self.settings.add_folder(fs::canonicalize(folder)?, true);
+        self.folder_index = self
+            .settings
+            .note_folders
+            .iter()
+            .position(|path| *path == self.settings.notes_dir)
+            .unwrap_or(0);
+        self.folder_all_selected = false;
+        self.all = false;
+        self.query.clear();
+        self.focus = Focus::Notes;
+        self.refresh()?;
+        self.persist()
+    }
+
+    fn close_folder_bookmark(&mut self, folder: &Path) -> io::Result<()> {
+        let next = self
+            .settings
+            .note_folders
+            .iter()
+            .find(|path| path.as_path() != folder && check_notes_folder(path).is_ok())
+            .cloned()
+            .ok_or_else(|| io::Error::other("Cannot close the last available folder"))?;
+        let cursor = self.settings.note_folders.get(self.folder_index).cloned();
+        let active = self.settings.notes_dir == folder;
+        self.flush()?;
+        self.sync.pause_folder(folder)?;
+        self.settings.remove_folder(folder);
+        if cursor.as_deref() == Some(folder) {
+            self.folder_index = self
+                .settings
+                .note_folders
+                .iter()
+                .position(|path| path == &next)
+                .unwrap_or(0);
+        } else if let Some(cursor) = cursor {
+            self.folder_index = self
+                .settings
+                .note_folders
+                .iter()
+                .position(|path| path == &cursor)
+                .unwrap_or(0);
+        }
+        if active {
+            self.settings.notes_dir = next;
+            self.folder_all_selected = false;
+            self.focus = Focus::Notes;
+        } else if self
+            .session
+            .current
+            .as_ref()
+            .is_some_and(|note| note.path.parent() == Some(folder))
+        {
+            self.focus = Focus::Notes;
+        }
+        self.refresh()?;
+        self.persist()?;
+        self.status =
+            "Folder closed on this device. Local files are kept and sync is paused.".into();
+        Ok(())
+    }
+
+    fn reorder_folder_bookmark(&mut self, index: usize, earlier: bool) -> io::Result<()> {
+        let next = if earlier {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(self.settings.note_folders.len() - 1)
+        };
+        self.settings.note_folders.swap(index, next);
+        self.folder_index = if self.folder_index == index {
+            next
+        } else if self.folder_index == next {
+            index
+        } else {
+            self.folder_index
+        };
+        self.persist()
+    }
+
+    fn color_folder_bookmark(&mut self, folder: PathBuf, color: &str) -> io::Result<()> {
+        if !valid_color(color) {
+            return Err(io::Error::other(
+                "Use a color from preset-0 through preset-11, or #rrggbb",
+            ));
+        }
+        self.settings
+            .folder_colors
+            .insert(folder, color.to_ascii_lowercase());
+        self.persist()
+    }
+
     fn switch_pane(&mut self, backwards: bool) -> io::Result<()> {
         let next = match (self.focus, backwards) {
             (Focus::Folders, false) | (Focus::Editor, true) => Focus::Notes,
@@ -601,9 +755,10 @@ impl App {
     }
 
     pub fn mouse(&mut self, event: MouseEvent) -> io::Result<()> {
-        if let Some(picker) = &mut self.sync_folders {
-            if self.mouse_enabled {
-                picker.mouse(event);
+        if self.sync_settings.is_some() {
+            if self.mouse_enabled && self.prompt.is_none() && !self.device_details {
+                let result = self.sync_settings_mouse(event);
+                return self.sync_settings_result(result);
             }
             return Ok(());
         }
@@ -686,7 +841,12 @@ impl App {
                         self.focus = Focus::Folders;
                         return Ok(());
                     }
-                    1 => self.select_note(self.note_state.offset() + row / 2)?,
+                    1 => {
+                        let item = row / crate::ui::NOTE_ROW_HEIGHT;
+                        if item < usize::from(inner.height) / crate::ui::NOTE_ROW_HEIGHT {
+                            self.select_note(self.note_state.offset() + item)?;
+                        }
+                    }
                     _ => self
                         .editor
                         .click(event.row - inner.y, event.column - inner.x),
@@ -711,22 +871,35 @@ impl App {
             .map(|n| n.path.clone())
             .ok_or_else(|| io::Error::other("Open a note first"))
     }
-    pub fn reload(&mut self, discard: bool) -> io::Result<()> {
-        if !discard {
-            self.synchronize_neovim()?;
+    fn refresh_from_disk(&mut self, discard: bool) -> io::Result<()> {
+        if let Some(current) = &self.session.current {
+            if discard || !self.session.is_dirty() {
+                match Repository.load(&current.path) {
+                    Ok(note) if discard || note.body != current.body => {
+                        self.session = Session::default();
+                        self.session.text = note.body.clone().unwrap_or_default();
+                        self.session.current = Some(note);
+                        self.autosave_paused = false;
+                        self.editor.set_text(&self.session.text);
+                        self.load_neovim_note();
+                    }
+                    Ok(_) => self.autosave_paused = false,
+                    Err(error)
+                        if !discard
+                            && matches!(
+                                error.kind(),
+                                io::ErrorKind::NotFound
+                                    | io::ErrorKind::PermissionDenied
+                                    | io::ErrorKind::NotADirectory
+                            ) =>
+                    {
+                        // Keep the current copy and rescan the accessible folders.
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
         }
-        if self.session.is_dirty() && !discard {
-            return Err(io::Error::other(
-                "Unsaved changes. Use :saveas PATH, or :reload! to discard explicitly.",
-            ));
-        }
-        let note = Repository.load(&self.current_path()?)?;
-        self.session = Session::default();
-        self.autosave_paused = false;
-        self.session.open(&Repository, &note.path)?;
-        self.editor.set_text(&self.session.text);
-        self.load_neovim_note();
-        Ok(())
+        self.refresh()
     }
     fn new_note(&mut self, name: &str) -> io::Result<()> {
         self.flush()?;
@@ -743,7 +916,7 @@ impl App {
         }
         Ok(())
     }
-    fn start_prompt(&mut self, kind: PromptKind) {
+    pub(crate) fn start_prompt(&mut self, kind: PromptKind) {
         self.prompt = Some(Prompt {
             kind,
             text: String::new(),
@@ -768,37 +941,6 @@ impl App {
     }
     pub fn key(&mut self, key: KeyEvent) -> io::Result<()> {
         self.poll_neovim()?;
-        if self.sync_folders.is_some() {
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
-                return self.finish(false);
-            }
-            let action = self.sync_folders.as_mut().unwrap().key(key);
-            match action {
-                crate::sync_folders::Action::Save => {
-                    self.sync_folders.as_ref().unwrap().save(&self.sync)?;
-                    self.sync_folders = None;
-                    self.status = "Sync folder selection saved".into();
-                }
-                crate::sync_folders::Action::Cancel => {
-                    self.sync_folders = None;
-                    self.status = "Draft folder selection cancelled; confirmed server operations are not undone".into();
-                }
-                crate::sync_folders::Action::Delete(id) => {
-                    if let Err(error) = self.sync_folder_operation(&id, false) {
-                        self.status = error.to_string();
-                        self.sync_folders.as_mut().unwrap().message = Some(self.status.clone());
-                    }
-                }
-                crate::sync_folders::Action::Resync(id) => {
-                    if let Err(error) = self.sync_folder_operation(&id, true) {
-                        self.status = error.to_string();
-                        self.sync_folders.as_mut().unwrap().message = Some(self.status.clone());
-                    }
-                }
-                crate::sync_folders::Action::None => (),
-            }
-            return Ok(());
-        }
         if self.device_cancel.is_some()
             && key.modifiers.contains(KeyModifiers::CONTROL)
             && key.code == KeyCode::Char('c')
@@ -827,6 +969,17 @@ impl App {
             }
             return Ok(());
         }
+        if self.sync_settings.is_some() {
+            if self.prompt.is_some() {
+                let result = self.prompt_key(key);
+                return self.sync_settings_result(result);
+            }
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
+                return self.finish(false);
+            }
+            let result = self.sync_settings_key(key);
+            return self.sync_settings_result(result);
+        }
         if self.sync_blocks_input() {
             self.status = "Sync operation running; editing temporarily paused".into();
             return Ok(());
@@ -852,6 +1005,10 @@ impl App {
         }
         if self.prompt.is_some() {
             return self.prompt_key(key);
+        }
+        if key.code == KeyCode::F(1) && key.modifiers.is_empty() {
+            self.help = true;
+            return Ok(());
         }
         if key.code == KeyCode::F(2) && key.modifiers.is_empty() {
             if let Some(neovim) = &mut self.neovim {
@@ -999,7 +1156,10 @@ impl App {
             }
         }
         if key.code == KeyCode::Esc {
-            self.pending_auth = None;
+            if self.pending_auth.take().is_some() {
+                self.sync_status = "Identity provider approval cancelled".into();
+                self.status.clone_from(&self.sync_status);
+            }
             if let Some(prompt) = &mut self.prompt {
                 if prompt.kind.secret() {
                     prompt.text.zeroize();
@@ -1013,16 +1173,36 @@ impl App {
         }
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             let prompt = self.prompt.as_mut().unwrap();
-            if prompt.kind == PromptKind::Command {
-                prompt.completion.cycle(
+            let backwards = key.code == KeyCode::BackTab;
+            let folder_count = self.settings.note_folders.len();
+            match prompt.kind {
+                PromptKind::Command => prompt.completion.cycle(
                     &mut prompt.text,
-                    key.code == KeyCode::BackTab,
-                    self.settings.note_folders.len(),
+                    backwards,
+                    folder_count,
                     &std::env::current_dir()?,
                     &self.home,
-                )?;
-            } else if let Some(remember) = &mut prompt.remember {
-                *remember = !*remember;
+                )?,
+                PromptKind::OpenLocalFolder => {
+                    let cwd = std::env::current_dir()?;
+                    prompt
+                        .completion
+                        .cycle_with(&mut prompt.text, backwards, |value| {
+                            crate::completion::folders(value, folder_count, &cwd, &self.home)
+                        })?;
+                }
+                PromptKind::LocalFolderColor => {
+                    prompt
+                        .completion
+                        .cycle_with(&mut prompt.text, backwards, |value| {
+                            Ok(crate::completion::colors(value))
+                        })?
+                }
+                _ => {
+                    if let Some(remember) = &mut prompt.remember {
+                        *remember = !*remember;
+                    }
+                }
             }
             return Ok(());
         }
@@ -1085,14 +1265,29 @@ impl App {
                         SyncCommand::Lock
                     })?;
                 }
+                PromptKind::SyncServer => {
+                    let settings = self.sync_settings.as_mut().unwrap();
+                    settings.draft.server = prompt.text.trim().into();
+                    settings.review_authentication = true;
+                }
+                PromptKind::SyncDownloadDirectory => {
+                    let path = self.sync_directory(&prompt.text)?;
+                    self.sync_settings.as_mut().unwrap().draft.download_dir = Some(path);
+                }
+                PromptKind::SyncFolderPath => {
+                    let path = fs::canonicalize(self.sync_directory(&prompt.text)?)?;
+                    check_notes_folder(&path)?;
+                    self.sync_settings.as_mut().unwrap().map_folder(path)?;
+                }
+                PromptKind::OpenLocalFolder => self.open_local_folder_from_sync(&prompt.text)?,
+                PromptKind::LocalFolderColor => self.color_local_folder_from_sync(&prompt.text)?,
                 PromptKind::ConfirmIssuer => {
                     if let Some((config, previous)) = self.pending_auth.take() {
                         if prompt.text == "yes" {
                             self.save_discovered(config, previous.as_ref())?;
                         } else {
-                            self.status =
-                                "Identity provider not accepted; sync configuration unchanged"
-                                    .into();
+                            self.sync_status = "Identity provider approval declined".into();
+                            self.status.clone_from(&self.sync_status);
                         }
                     }
                 }
@@ -1106,6 +1301,19 @@ impl App {
                 {
                     prompt.completion.reset();
                     prompt.text.push(c)
+                }
+                KeyCode::Char('u')
+                    if key.modifiers == KeyModifiers::CONTROL
+                        && matches!(
+                            prompt.kind,
+                            PromptKind::SyncServer
+                                | PromptKind::SyncDownloadDirectory
+                                | PromptKind::SyncFolderPath
+                                | PromptKind::OpenLocalFolder
+                                | PromptKind::LocalFolderColor
+                        ) =>
+                {
+                    prompt.text.clear()
                 }
                 KeyCode::Backspace => {
                     prompt.completion.reset();
@@ -1128,225 +1336,39 @@ impl App {
             .split_once(char::is_whitespace)
             .unwrap_or((input.trim(), ""));
         let arg = arg.trim();
-        if let Some((_, replacement)) = crate::completion::RETIRED
+        if command.is_empty() {
+            return Ok(());
+        }
+        if !crate::completion::COMMANDS
             .iter()
-            .find(|(old, _)| *old == command)
+            .any(|entry| entry.trim_end() == command)
         {
             return Err(io::Error::other(format!(
-                "Command :{command} was removed; use {replacement}"
+                "Unknown command: {command}. F1 for help"
             )));
         }
-        if !arg.is_empty()
-            && matches!(
-                command,
-                "folder-all"
-                    | "folder-close"
-                    | "folder-up"
-                    | "folder-down"
-                    | "login-sign-out"
-                    | "login-cancel"
-                    | "login-show"
-                    | "vault-lock"
-                    | "sync"
-                    | "sync-folders"
-                    | "sync-status"
-                    | "sync-discovery-cancel"
-            )
-        {
-            return Err(io::Error::other(format!(
-                "Use :{command} without arguments"
-            )));
+        if command == "sync" {
+            if !arg.is_empty() {
+                return Err(io::Error::other("Use :sync without arguments"));
+            }
+            self.sync_settings = Some(SyncSettings::open(&self.sync, &self.settings)?);
+            self.help = false;
+            self.path_details = None;
+            return Ok(());
         }
-        self.synchronize_neovim()?;
         match command {
-            "sync-configure" => {
-                let parts = shell_words::split(arg).map_err(io::Error::other)?;
-                if parts.len() != 1 {
-                    return Err(io::Error::other("Usage: :sync-configure HTTPS_SERVER. Authentication is discovered from the server; manual setup is no longer supported"));
-                }
-                if self.sync_job.is_some() {
-                    return Err(io::Error::other(
-                        "Wait for the current sync operation before configuring authentication",
-                    ));
-                }
-                // Replacing/dropping a discovery receiver discards stale worker results.
-                self.discovery_job = None;
-                self.pending_auth = None;
-                let saved = self.sync.saved_config()?;
-                let fresh = saved.is_none();
-                let mut config = saved.clone().unwrap_or_default();
-                config.version = 2;
-                config.server = parts[0].clone();
-                if fresh {
-                    config.folders = vec![self.settings.notes_dir.clone()];
-                }
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(papertrail_sync::auth::config::prepare(config));
-                });
-                self.discovery_job = Some(DiscoveryJob {
-                    result: rx,
-                    previous: saved,
-                });
-                self.status = "Discovering authentication; editing remains available. :sync-discovery-cancel cancels".into();
-            }
-            "sync-discovery-cancel" => {
-                self.discovery_job = None;
-                self.pending_auth = None;
-                self.status = "Authentication discovery cancelled; configuration unchanged".into();
-            }
-            "sync-folders" => {
-                if self.sync_job.is_some()
-                    || self.discovery_job.is_some()
-                    || self.pending_auth.is_some()
-                {
-                    return Err(io::Error::other("Wait for the current sync/sign-in/discovery operation before selecting folders"));
-                }
-                self.sync_folders = Some(crate::sync_folders::Picker::open(
-                    &self.sync,
-                    &self.settings,
-                )?);
-                self.help = false;
-                self.path_details = None;
-                self.status = "Space/click toggles · d deletes from server · s syncs local-only folders as new · Enter saves · Esc cancels draft".into();
-            }
-            "sync-auto-download" => {
-                let mut config = self
-                    .sync
-                    .saved_config()?
-                    .ok_or_else(|| io::Error::other("Configure Sync first"))?;
-                config.auto_download = match arg {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(io::Error::other("Use :sync-auto-download on or off")),
-                };
-                self.sync.configure(config)?;
-                self.status = "Remote-folder download policy saved".into();
-            }
-            "sync-download-dir" => {
-                let mut config = self
-                    .sync
-                    .saved_config()?
-                    .ok_or_else(|| io::Error::other("Configure Sync first"))?;
-                let path = self.folder_arg(arg)?;
-                let path = if path.is_absolute() {
-                    path
-                } else {
-                    std::env::current_dir()?.join(path)
-                };
-                config.download_dir = Some(path);
-                self.sync.configure(config)?;
-                self.status =
-                    "Remote-folder download directory saved; existing mappings unchanged".into();
-            }
-            "sync-map-folder" | "sync-map-legacy" => {
-                let parts = shell_words::split(arg).map_err(io::Error::other)?;
-                if parts.len() != 2 {
-                    return Err(io::Error::other("Usage: :sync-map-folder FOLDER_ID '/absolute/path' or :sync-map-legacy NOTE_ID FOLDER_ID"));
-                }
-                let mut config = self
-                    .sync
-                    .saved_config()?
-                    .ok_or_else(|| io::Error::other("Configure Sync first"))?;
-                if command == "sync-map-legacy" {
-                    config
-                        .legacy_note_mappings
-                        .insert(parts[0].clone(), parts[1].clone());
-                } else {
-                    let path = fs::canonicalize(&parts[1])?;
-                    check_notes_folder(&path)?;
-                    if self.focus == Focus::Editor || self.neovim.is_some() {
-                        return Err(io::Error::other(
-                            "Leave the editor and close embedded Neovim (:q), or select the built-in backend, before changing folder mappings",
-                        ));
-                    }
-                    self.flush()?;
-                    self.session = Session::default();
-                    config
-                        .folder_mappings
-                        .insert(parts[0].clone(), path.clone());
-                    config.excluded_folders.remove(&parts[0]);
-                    if !config.folders.contains(&path) {
-                        config.folders.push(path);
-                    }
-                }
-                self.sync.configure(config)?;
-                self.status = "Folder assignment confirmed. :sync to apply it without removing original files.".into();
-            }
-            "sync-accept-remote" => {
-                self.sync.accept_remote_folder(arg, &self.settings)?;
-                self.status = "Remote folder metadata accepted; local directory kept".into();
-            }
-            "sync" => self.sync_now()?,
-            "sync-status" => self.sync_start(SyncCommand::Status)?,
-            "login-start" => {
-                if !arg.is_empty() {
-                    return Err(io::Error::other(
-                        "Use :login-start without arguments; approve the displayed code in your browser",
-                    ));
-                }
-                self.login_device()?;
-            }
-            "login-browser" => {
-                if !arg.is_empty() {
-                    return Err(io::Error::other("Use :login-browser without arguments"));
-                }
-                self.sync_start(SyncCommand::Login)?;
-            }
-            "login-cancel" => self.cancel_device_login(),
-            "login-show" => {
-                if self.device_prompt.is_some() {
-                    self.device_details = true;
-                    self.help_scroll = 0;
-                } else {
-                    self.status = "No device code to display; use :login-start".into();
-                }
-            }
-            "login-sign-out" => {
-                self.sync_unlocked = false;
-                self.recovery_key = None;
-                if self.sync_job.is_some() {
-                    if self.device_cancel.is_some() {
-                        self.cancel_device_login();
-                    }
-                    self.after_login = Some(SyncCommand::Logout);
-                    self.status = "Finishing the current sync operation, then signing out…".into();
-                } else {
-                    self.sync_start(SyncCommand::Logout)?;
-                }
-            }
-            "vault-lock" => {
-                self.sync_unlocked = false;
-                self.recovery_key = None;
-                if self.sync_job.is_some() {
-                    if self.device_cancel.is_some() {
-                        self.cancel_device_login();
-                    }
-                    self.after_login = Some(SyncCommand::Lock);
-                    self.status = "Finishing the current sync operation, then locking…".into();
-                } else {
-                    self.sync_start(SyncCommand::Lock)?;
-                }
-            }
-            "vault-unlock" | "vault-create" | "vault-recover" | "vault-change-passphrase" => {
-                if !arg.is_empty() {
-                    return Err(io::Error::other("Never enter a passphrase or recovery key as a command argument; use the masked prompt"));
-                }
-                self.start_prompt(match command {
-                    "vault-unlock" => PromptKind::Unlock,
-                    "vault-create" => PromptKind::CreateVault,
-                    "vault-recover" => PromptKind::RecoverVault,
-                    _ => PromptKind::ChangePassphrase,
-                });
-            }
-            "q" | "quit" => return self.finish(false),
-            "q!" => return self.finish(true),
+            "q" | "q!" => return self.finish(command == "q!"),
             "w" => {
                 self.flush()?;
                 self.persist()?;
                 self.status = "Saved".into();
+                return Ok(());
             }
-            "wq" | "x" => return self.finish(false),
+            "refresh!" => return self.refresh_from_disk(true),
+            _ => (),
+        }
+        self.synchronize_neovim()?;
+        match command {
             "new" => self.new_note(arg)?,
             "rename" => {
                 if arg.is_empty() {
@@ -1376,95 +1398,15 @@ impl App {
                 self.persist()?;
                 self.refresh()?;
             }
-            "folder-open" => {
-                self.flush()?;
-                let folder = self.folder_arg(arg)?;
-                check_notes_folder(&folder)?;
-                self.settings.add_folder(fs::canonicalize(folder)?, true);
-                self.folder_index = self
-                    .settings
-                    .note_folders
-                    .iter()
-                    .position(|p| *p == self.settings.notes_dir)
-                    .unwrap_or(0);
-                self.folder_all_selected = false;
-                self.all = false;
-                self.query.clear();
-                self.focus = Focus::Notes;
-                self.refresh()?;
-                self.persist()?;
-            }
-            "folder-close" => {
-                let folder = self.settings.notes_dir.clone();
-                let next = self
-                    .settings
-                    .note_folders
-                    .iter()
-                    .find(|p| **p != folder && check_notes_folder(p).is_ok())
-                    .cloned()
-                    .ok_or_else(|| io::Error::other("Cannot close the last available folder"))?;
-                self.flush()?;
-                self.sync.pause_folder(&folder)?;
-                self.settings.remove_folder(&folder);
-                self.settings.notes_dir = next;
-                self.folder_index = 0;
-                self.folder_all_selected = false;
-                self.focus = Focus::Notes;
-                self.refresh()?;
-                self.persist()?;
-                self.status =
-                    "Folder closed; sync paused on this device. Re-enable it in :sync-folders."
-                        .into();
-            }
-            "folder-up" | "folder-down" => {
-                if self.folder_all_selected {
-                    return Err(io::Error::other(
-                        "Select a specific folder before reordering; All stays first",
-                    ));
-                }
-                let index = self.folder_index;
-                let next = if command == "folder-up" {
-                    index.saturating_sub(1)
-                } else {
-                    (index + 1).min(self.settings.note_folders.len() - 1)
-                };
-                self.settings.note_folders.swap(index, next);
-                self.folder_index = next;
-                self.persist()?;
-            }
-            "folder-all" => {
-                self.activate_folder_row(0)?;
-            }
             "pin" => {
                 let path = self.current_path()?;
                 self.pin(&path)?;
-            }
-            "folder-color" => {
-                if !valid_color(arg) {
-                    return Err(io::Error::other(
-                        "Use :folder-color preset-0 through preset-11, or #rrggbb",
-                    ));
-                }
-                self.settings
-                    .folder_colors
-                    .insert(self.settings.notes_dir.clone(), arg.to_ascii_lowercase());
-                self.persist()?;
             }
             "delete" => {
                 self.current_path()?;
                 self.start_prompt(PromptKind::Delete);
             }
-            "edit" => {
-                self.flush()?;
-                self.current_path()?;
-                self.neovim = None;
-                self.external = true;
-            }
-            "reload" | "reload!" => {
-                self.reload(command.ends_with('!'))?;
-                self.refresh()?;
-            }
-            "refresh" => self.refresh()?,
+            "refresh" => self.refresh_from_disk(false)?,
             "search" => {
                 self.query = arg.to_owned();
                 self.focus = Focus::Notes;
@@ -1567,62 +1509,22 @@ impl App {
                 self.help_scroll = 0;
                 self.help = true;
             }
-            "help" => self.help = true,
-            "" => (),
             _ => {
                 return Err(io::Error::other(format!(
-                    "Unknown command: {command}. :help for commands"
+                    "Unknown command: {command}. F1 for help"
                 )))
             }
         }
         Ok(())
     }
 
-    fn sync_folder_operation(&mut self, id: &str, resync: bool) -> io::Result<()> {
-        self.sync_folders
-            .as_ref()
-            .unwrap()
-            .check_current(&self.sync)?;
-        if self.sync_job.is_some() {
-            return Err(io::Error::other("Wait for the current sync operation"));
-        }
-        if resync {
-            self.flush()?;
-            self.persist()?;
-            self.sync.sync_as_new_folder(id)?;
-            self.sync_folders
-                .as_mut()
-                .unwrap()
-                .refresh(&self.sync, &self.settings, true)?;
-            self.status = "Local files queued as a new folder; deleted history is not restored. Close the picker, then unlock/sync if needed.".into();
-        } else {
-            if !self.sync_unlocked || !self.sync.signed_in() {
-                return Err(io::Error::other(
-                    "Sign in and unlock the vault before deleting from the server",
-                ));
-            }
-            self.sync_start(SyncCommand::DeleteFolder {
-                id: id.into(),
-                settings: Box::new(self.settings.clone()),
-            })?;
-            self.sync_folders.as_mut().unwrap().busy = true;
-        }
-        self.sync_folders.as_mut().unwrap().message = Some(self.status.clone());
-        Ok(())
-    }
-
     fn sync_start(&mut self, command: SyncCommand) -> io::Result<()> {
-        if (self.discovery_job.is_some()
-            || self.pending_auth.is_some()
-            || (self.sync_folders.is_some()
-                && !matches!(&command, SyncCommand::DeleteFolder { .. })))
+        if (self.discovery_job.is_some() || self.pending_auth.is_some())
             && !matches!(&command, SyncCommand::Lock | SyncCommand::Logout)
         {
-            return Err(io::Error::other(if self.sync_folders.is_some() {
-                "Save or cancel :sync-folders first"
-            } else {
-                "Finish or cancel authentication discovery first"
-            }));
+            return Err(io::Error::other(
+                "Finish or cancel authentication discovery first",
+            ));
         }
         if self.sync_job.is_some() {
             return Err(io::Error::other("Sync operation already running"));
@@ -1648,15 +1550,54 @@ impl App {
         };
         self.sync_restoring = matches!(&command, SyncCommand::Restore);
         self.sync_folder_deleting = matches!(&command, SyncCommand::DeleteFolder { .. });
-        self.sync_job = Some(self.sync.submit(command));
+        let cancel = Cancellation::default();
+        self.sync_cancel = (!matches!(
+            &command,
+            SyncCommand::Lock | SyncCommand::Logout | SyncCommand::DeleteFolder { .. }
+        ))
+        .then(|| cancel.clone());
+        self.sync_job = Some(if matches!(&command, SyncCommand::Sync { .. }) {
+            let (events, receiver) = std::sync::mpsc::channel();
+            self.sync_events = Some(receiver);
+            self.sync_phase = Some(SyncPhase::Connecting);
+            self.sync.submit_observed(command, cancel, move |event| {
+                let _ = events.send(event);
+            })
+        } else {
+            self.sync.submit_cancellable(command, cancel)
+        });
         self.sync_last = Instant::now();
         self.status = message.into();
+        self.sync_status.clone_from(&self.status);
         Ok(())
+    }
+    pub(crate) fn sync_progress_message(&self) -> Option<String> {
+        let phase = self.sync_phase?;
+        if self
+            .sync_cancel
+            .as_ref()
+            .is_some_and(Cancellation::is_cancelled)
+        {
+            return Some("Cancelling sync…".into());
+        }
+        Some(match phase {
+            SyncPhase::Connecting => "Connecting to sync server…".into(),
+            SyncPhase::CheckingServer => "Checking server for changes…".into(),
+            SyncPhase::PreparingFolders => "Syncing folder metadata…".into(),
+            SyncPhase::ScanningLocal => "Scanning local files…".into(),
+            SyncPhase::Uploading(0) => "Uploading local changes…".into(),
+            SyncPhase::Uploading(count) => format!("Uploading local changes… {count} uploaded"),
+            SyncPhase::Fetching(0) => "Fetching remote changes…".into(),
+            SyncPhase::Fetching(count) => format!("Fetching remote changes… {count} received"),
+            SyncPhase::Applying(0) => "Applying deferred changes…".into(),
+            SyncPhase::Applying(count) => format!("Applying remote changes… {count} received"),
+            SyncPhase::Finishing => "Saving sync settings and metadata…".into(),
+        })
     }
     fn sync_blocks_input(&self) -> bool {
         self.sync_job.is_some() && self.device_cancel.is_none() && !self.sync_restoring
     }
-    fn login_device(&mut self) -> io::Result<()> {
+    pub(crate) fn login_device(&mut self) -> io::Result<()> {
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = papertrail_sync::auth::device::Cancellation::default();
         // SSH/headless sessions must not wait for a desktop keyring unlock prompt.
@@ -1671,12 +1612,37 @@ impl App {
         self.device_details = false;
         Ok(())
     }
+    fn end_sync_session(&mut self, sign_out: bool) -> io::Result<()> {
+        self.sync_unlocked = false;
+        self.recovery_key = None;
+        let command = if sign_out {
+            SyncCommand::Logout
+        } else {
+            SyncCommand::Lock
+        };
+        if self.sync_job.is_none() {
+            return self.sync_start(command);
+        }
+        if self.device_cancel.is_some() {
+            self.cancel_device_login();
+        }
+        self.after_login = Some(command);
+        self.status = if sign_out {
+            "Finishing the current sync operation, then signing out…"
+        } else {
+            "Finishing the current sync operation, then locking…"
+        }
+        .into();
+        self.sync_status.clone_from(&self.status);
+        Ok(())
+    }
+
     fn cancel_device_login(&mut self) {
         if let Some(cancel) = &self.device_cancel {
             self.status = if cancel.cancel() {
                 "Cancelling device sign-in… Editing remains available."
             } else {
-                "Sign-in is already approved and finishing. Use :login-sign-out to clear the session."
+                "Sign-in is already approved and finishing. Use Sign Out in :sync to clear the session."
             }
             .into();
         } else {
@@ -1684,6 +1650,7 @@ impl App {
         }
         self.device_prompt = None;
         self.device_details = false;
+        self.sync_status.clone_from(&self.status);
     }
     fn sync_now(&mut self) -> io::Result<()> {
         self.sync_start(SyncCommand::Sync {
@@ -1697,12 +1664,12 @@ impl App {
                 .unwrap_or_default(),
         })
     }
-    fn sync_poll(&mut self) -> io::Result<()> {
+    fn sync_poll(&mut self) -> io::Result<bool> {
         // Do not replace a command/secret prompt the user is currently typing.
         let discovered = self
             .discovery_job
             .as_ref()
-            .filter(|_| self.prompt.is_none() && self.sync_folders.is_none())
+            .filter(|_| self.prompt.is_none() && !self.device_details)
             .and_then(|job| match job.result.try_recv() {
                 Ok(result) => Some(result),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
@@ -1710,14 +1677,12 @@ impl App {
                     "Authentication discovery worker disconnected",
                 ))),
             });
+        let mut redraw = discovered.is_some();
         if let Some(result) = discovered {
             let previous = self.discovery_job.take().unwrap().previous;
-            match result {
-                Ok(config) => {
-                    self.confirm_discovered(config, previous)?;
-                }
-                Err(e) => self.status = e.to_string(),
-            }
+            let result = result.and_then(|config| self.confirm_discovered(config, previous));
+            self.sync_settings_result(result)?;
+            self.sync_status.clone_from(&self.status);
         }
         if let Some(rx) = &self.device_notifications {
             while let Ok(prompt) = rx.try_recv() {
@@ -1727,7 +1692,12 @@ impl App {
                     .is_some_and(|cancel| !cancel.is_cancelled())
                     && prompt.expires_at > Instant::now()
                 {
+                    if self.device_prompt.is_none() && self.sync_settings.is_some() {
+                        self.device_details = true;
+                        self.help_scroll = 0;
+                    }
                     self.device_prompt = Some(prompt);
+                    redraw = true;
                 }
             }
         }
@@ -1736,10 +1706,27 @@ impl App {
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
             Err(_) => Some(Err(io::Error::other("Sync worker disconnected"))),
         });
+        if let Some(events) = &self.sync_events {
+            for event in events.try_iter() {
+                match event {
+                    SyncEvent::Progress(phase) => {
+                        redraw |= self.sync_phase != Some(phase);
+                        self.sync_phase = Some(phase);
+                    }
+                    SyncEvent::Completed(summary) => {
+                        self.last_successful_sync = Some(summary);
+                        redraw = true;
+                    }
+                }
+            }
+        }
         let Some(result) = result else {
-            return Ok(());
+            return Ok(redraw);
         };
         self.sync_job = None;
+        self.sync_cancel = None;
+        self.sync_events = None;
+        self.sync_phase = None;
         let folder_operation = std::mem::take(&mut self.sync_folder_deleting);
         self.sync_restoring = false;
         let device = self.device_cancel.take();
@@ -1748,8 +1735,10 @@ impl App {
         self.device_details = false;
         self.sync_last = Instant::now();
         let after_login = self.after_login.take();
+        let mut refresh_folders = folder_operation;
         match result {
             Ok(result) => {
+                refresh_folders |= result.synced;
                 let was_unlocked = self.sync_unlocked;
                 self.sync_unlocked = result.unlocked && after_login.is_none();
                 self.status = result.message;
@@ -1778,14 +1767,14 @@ impl App {
                     && after_login.is_none()
                     && result.warning.is_none()
                     && self.prompt.is_none()
-                    && self.sync_folders.is_none()
+                    && self.sync_settings.is_none()
                 {
                     self.sync_now()?;
                 }
             }
             Err(e) => {
                 if device.is_none() && !folder_operation {
-                    self.sync_unlocked = false;
+                    self.sync_unlocked = self.sync.unlocked() && after_login.is_none();
                 }
                 self.status = if device.as_ref().is_some_and(|cancel| cancel.is_cancelled()) {
                     "Device sign-in cancelled".into()
@@ -1794,8 +1783,9 @@ impl App {
                 };
             }
         }
-        if folder_operation {
-            if let Some(picker) = &mut self.sync_folders {
+        self.sync_status.clone_from(&self.status);
+        if refresh_folders {
+            if let Some(picker) = &mut self.sync_settings {
                 picker.busy = false;
                 picker.message = Some(self.status.clone());
                 if let Err(error) = picker.refresh(&self.sync, &self.settings, false) {
@@ -1807,7 +1797,7 @@ impl App {
         if let Some(command) = after_login {
             self.sync_start(command)?;
         }
-        Ok(())
+        Ok(true)
     }
     pub(crate) fn confirm_discovered(
         &mut self,
@@ -1833,12 +1823,26 @@ impl App {
     ) -> io::Result<()> {
         if self.sync.saved_config()?.as_ref() != previous {
             return Err(io::Error::other(
-                "Sync configuration changed during discovery; run :sync-configure SERVER again",
+                "Sync configuration changed during discovery. Close and reopen :sync",
             ));
         }
+        let mappings_changed =
+            previous.is_some_and(|old| old.folder_mappings != config.folder_mappings);
         self.sync.configure(config)?;
-        self.status =
-            "Authentication configuration accepted. :login-start, then :vault-create or :vault-unlock".into();
+        if mappings_changed {
+            self.session = Session::default();
+        }
+        self.sync_unlocked = self.sync.unlocked();
+        self.status = "Sync configuration saved".into();
+        self.sync_status.clone_from(&self.status);
+        if let Some(picker) = &mut self.sync_settings {
+            let mut fresh = SyncSettings::open(&self.sync, &self.settings)?;
+            fresh.show_folders = picker.show_folders;
+            fresh.form = picker.form;
+            fresh.state.select(picker.state.selected());
+            fresh.message = Some(self.status.clone());
+            *picker = fresh;
+        }
         Ok(())
     }
     fn folder_arg(&self, arg: &str) -> io::Result<PathBuf> {

@@ -26,7 +26,7 @@ Nothing is installed or packaged. The prerequisites below still apply.
 python3 build-aux/build_local.py
 ```
 
-Requires Python 3.11+, Rust 1.89+ (1.88+ without the server), Cargo and the selected components' C/build
+Requires Python 3.11+, Rust 1.89+, Cargo and the selected components' C/build
 dependencies. The script asks for **native or standalone**, **Desktop/TUI/Server
 components**, and an output directory. It shows prerequisites and the exact Cargo
 command, then requires confirmation before building. Nothing is installed
@@ -67,7 +67,7 @@ python3 build-aux/build_local.py --mode standalone --components server --dry-run
 
 ## Terminal client
 
-Requires Rust 1.88+, Cargo, and a C linker. No GTK or display is required.
+Requires Rust 1.89+, Cargo, and a C linker. No GTK or display is required.
 
 ```sh
 cargo run --locked --bin paper-trail-tui
@@ -86,7 +86,7 @@ than silently skipping; other hosts skip those tests when Neovim is not installe
 
 ## Desktop prerequisites
 
-Requires Linux, Rust 1.88+, Cargo, a C linker, pkg-config, the GLib resource
+Requires Linux, Rust 1.89+, Cargo, a C linker, pkg-config, the GLib resource
 compiler, and development headers for:
 
 - GTK 4.16+

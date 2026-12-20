@@ -3,78 +3,8 @@
 use std::{fs, io, path::Path};
 
 pub const COMMANDS: &[&str] = &[
-    // Notes, editing, and conventional Vim commands.
-    "delete",
-    "edit",
-    "help",
-    "move ",
-    "new ",
-    "path",
-    "pin",
-    "q",
-    "q!",
-    "quit",
-    "refresh",
-    "reload",
-    "reload!",
-    "rename ",
-    "replace ",
-    "saveas ",
-    "search ",
-    "set ",
-    "w",
-    "wq",
-    "x",
-    // Local folders.
-    "folder-all",
-    "folder-close",
-    "folder-color ",
-    "folder-down",
-    "folder-open ",
-    "folder-up",
-    // Account authentication.
-    "login-start",
-    "login-browser",
-    "login-cancel",
-    "login-show",
-    "login-sign-out",
-    // Vault key lifecycle.
-    "vault-unlock",
-    "vault-lock",
-    "vault-create",
-    "vault-recover",
-    "vault-change-passphrase",
-    // Sync and mapping/migration operations not covered by the folder picker.
-    "sync",
-    "sync-configure ",
-    "sync-discovery-cancel",
-    "sync-status",
-    "sync-folders",
-    "sync-download-dir ",
-    "sync-map-folder ",
-    "sync-map-legacy ",
-    "sync-accept-remote ",
-    "sync-auto-download ",
-];
-
-/// Retired spellings are errors, not hidden executable aliases. Never echo the
-/// user's arguments: they may contain a passphrase entered by mistake.
-pub const RETIRED: &[(&str, &str)] = &[
-    ("folder", ":folder-open PATH or NUMBER"),
-    ("close-folder", ":folder-close"),
-    ("all", ":folder-all"),
-    ("color", ":folder-color COLOR"),
-    ("login", ":login-start"),
-    ("logout", ":login-sign-out"),
-    ("unlock", ":vault-unlock"),
-    ("lock", ":vault-lock"),
-    ("create-vault", ":vault-create"),
-    ("recover-vault", ":vault-recover"),
-    ("change-passphrase", ":vault-change-passphrase"),
-    ("sync-add-folder", ":sync-folders to select folders"),
-    ("sync-remove-folder", ":sync-folders to uncheck folders"),
-    ("sync-select-folder", ":sync-folders to select folders"),
-    ("sync-unselect-folder", ":sync-folders to uncheck folders"),
+    "delete", "move ", "new ", "path", "pin", "q", "q!", "refresh", "refresh!", "rename ",
+    "replace ", "saveas ", "search ", "set ", "sync", "w",
 ];
 
 #[derive(Default)]
@@ -98,6 +28,17 @@ impl Completion {
         cwd: &Path,
         home: &Path,
     ) -> io::Result<()> {
+        self.cycle_with(text, backwards, |value| {
+            candidates(value, folder_count, cwd, home)
+        })
+    }
+
+    pub fn cycle_with(
+        &mut self,
+        text: &mut String,
+        backwards: bool,
+        candidates: impl FnOnce(&str) -> io::Result<Vec<String>>,
+    ) -> io::Result<()> {
         // A unique directory or command prefix can be completed further on the
         // next Tab. Ambiguous candidates retain their original cycle until edited.
         let descend = self.items.len() == 1
@@ -106,7 +47,7 @@ impl Completion {
                 || text.ends_with('/')
                 || (cfg!(windows) && text.ends_with('\\')));
         if !self.active || descend {
-            let items = match candidates(text, folder_count, cwd, home) {
+            let items = match candidates(text) {
                 Ok(items) => items,
                 Err(error) => {
                     self.reset();
@@ -189,28 +130,14 @@ pub fn candidates(
             .map(|v| format!("set {v}"))
             .collect()
         }
-        "folder-color" => (0..12)
-            .map(|n| format!("preset-{n}"))
-            .filter(|v| v.starts_with(arg))
-            .map(|v| format!("folder-color {v}"))
+        "move" => folders(arg, folder_count, cwd, home)?
+            .into_iter()
+            .map(|value| format!("move {value}"))
             .collect(),
-        "sync-auto-download" => ["on", "off"]
-            .iter()
-            .filter(|value| value.starts_with(arg))
-            .map(|value| format!("{command} {value}"))
+        "saveas" => paths(arg, cwd, home, false)?
+            .into_iter()
+            .map(|value| format!("saveas {value}"))
             .collect(),
-        "folder-open" | "move" | "saveas" | "sync-download-dir" => {
-            let mut values = paths(command, arg, cwd, home, command != "saveas")?;
-            if matches!(command, "folder-open" | "move") {
-                values.extend(
-                    (1..=folder_count)
-                        .map(|n| n.to_string())
-                        .filter(|v| v.starts_with(arg))
-                        .map(|v| format!("{command} {v}")),
-                );
-            }
-            values
-        }
         _ => vec![],
     };
     values.sort();
@@ -218,15 +145,9 @@ pub fn candidates(
     Ok(values)
 }
 
-fn paths(
-    command: &str,
-    arg: &str,
-    cwd: &Path,
-    home: &Path,
-    directories_only: bool,
-) -> io::Result<Vec<String>> {
+fn paths(arg: &str, cwd: &Path, home: &Path, directories_only: bool) -> io::Result<Vec<String>> {
     if arg == "~" {
-        return Ok(vec![format!("{command} ~/")]);
+        return Ok(vec!["~/".into()]);
     }
     let split = arg.rfind(|c| c == '/' || (cfg!(windows) && c == '\\'));
     let (prefix, leaf) = split.map(|i| arg.split_at(i + 1)).unwrap_or(("", arg));
@@ -262,9 +183,28 @@ fn paths(
             continue;
         }
         values.push(format!(
-            "{command} {prefix}{name}{}",
+            "{prefix}{name}{}",
             if is_directory { "/" } else { "" }
         ));
     }
     Ok(values)
+}
+
+pub fn folders(arg: &str, folder_count: usize, cwd: &Path, home: &Path) -> io::Result<Vec<String>> {
+    let mut values = paths(arg, cwd, home, true)?;
+    values.extend(
+        (1..=folder_count)
+            .map(|n| n.to_string())
+            .filter(|n| n.starts_with(arg)),
+    );
+    values.sort();
+    values.dedup();
+    Ok(values)
+}
+
+pub fn colors(arg: &str) -> Vec<String> {
+    (0..12)
+        .map(|n| format!("preset-{n}"))
+        .filter(|value| value.starts_with(arg))
+        .collect()
 }

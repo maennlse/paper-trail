@@ -21,6 +21,7 @@ pub enum Event {
     Write(WriteRequest),
 }
 pub struct Update {
+    pub redraw: bool,
     pub events: Vec<Event>,
     pub closed: bool,
 }
@@ -227,12 +228,16 @@ impl Neovim {
     }
     pub fn poll(&mut self) -> Update {
         let mut update = Update {
+            redraw: false,
             events: vec![],
             closed: false,
         };
         for message in self.rpc.poll() {
             match message {
-                Message::Notification(name, args) if name == "redraw" => self.grid.redraw(&args),
+                Message::Notification(name, args) if name == "redraw" => {
+                    self.grid.redraw(&args);
+                    update.redraw = true;
+                }
                 Message::Notification(name, args) if name == "nvim_buf_lines_event" => {
                     if args.first().and_then(handle) != Some(self.buffer) {
                         continue;

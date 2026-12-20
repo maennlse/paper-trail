@@ -3,7 +3,7 @@ use papertrail_storage::atomic_write;
 use serde::{Deserialize, Serialize};
 use std::{env, fs, io, path::PathBuf};
 
-pub const HELP: &str = "Paper Trail TUI\n\nUsage: paper-trail-tui [--config FILE] [--notes-dir DIR] [--no-mouse]\n\n--config FILE     Share a specific desktop settings file (including Flatpak)\n--notes-dir DIR   Open an existing directory; never recreate a missing bookmark\n--no-mouse        Keep native terminal mouse/text selection\n--help            Show this help\n--version         Show version\n\nWithout --config, use existing native settings, then existing Linux Flatpak\nsettings, otherwise native defaults. TUI preferences are stored alongside the\nselected settings in tui.json. Press ? inside the app for grouped commands:\nfolder-*, login-*, vault-*, and sync-*. Vim :w, :q, and :wq remain available.\n\n:login-start uses device-code authentication: approve the URL/code on another device.\nIt needs no browser or forwarded port on an SSH host. :login-cancel cancels;\n:login-browser explicitly uses the local system browser instead.\nSSH/headless tokens are session-only; :vault-unlock separately unlocks the vault.\n";
+pub const HELP: &str = "Paper Trail TUI\n\nUsage: paper-trail-tui [--config FILE] [--notes-dir DIR] [--no-mouse]\n\n--config FILE     Share a specific desktop settings file (including Flatpak)\n--notes-dir DIR   Open an existing directory; never recreate a missing bookmark\n--no-mouse        Keep native terminal mouse/text selection\n--help            Show this help\n--version         Show version\n\nWithout --config, use existing native settings, then existing Linux Flatpak\nsettings, otherwise native defaults. TUI preferences are stored alongside the\nselected settings in tui.json. Press F1 inside the app for commands. :w saves and :q saves and exits.\n\n:sync opens Encrypted Sync for connection, account, vault, and folder settings.\nSign In with Device Code works over SSH without a browser or forwarded port.\nSSH/headless tokens are session-only. Unlock the vault after signing in.\n";
 
 #[derive(Debug)]
 pub struct Paths {
@@ -126,23 +126,4 @@ impl Preferences {
             &serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
         )
     }
-}
-
-pub fn editor_command() -> io::Result<Vec<String>> {
-    let value = env::var("VISUAL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| env::var("EDITOR").ok().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                "notepad".into()
-            } else {
-                "vi".into()
-            }
-        });
-    let parts = shell_words::split(&value).map_err(io::Error::other)?;
-    if parts.is_empty() {
-        return Err(io::Error::other("Empty external editor command"));
-    }
-    Ok(parts)
 }

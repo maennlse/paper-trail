@@ -126,10 +126,10 @@ pub fn check(config: &Config) -> io::Result<()> {
 fn verify(config: &Config, advertised: &PublicConfig) -> io::Result<()> {
     advertised.validate()?;
     if advertised.issuer != config.issuer {
-        return Err(error("The sync server advertised a different identity provider. Authentication and sync stopped; review Configure Sync (TUI: :sync-configure SERVER). Confirm the new issuer explicitly; an existing account/vault requires a separate profile"));
+        return Err(error("The sync server advertised a different identity provider. Authentication and sync stopped; review Configure Sync (TUI: open :sync, confirm the Server URL, and save). Confirm the new issuer explicitly; an existing account/vault requires a separate profile"));
     }
     if advertised.client_id != config.client_id || advertised.scope != config.scopes {
-        return Err(error("Server native client settings changed; review Configure Sync before signing in again (TUI: :sync-configure SERVER)"));
+        return Err(error("Server native client settings changed; review Configure Sync before signing in again (TUI: open :sync, confirm the Server URL, and save)"));
     }
     Ok(())
 }

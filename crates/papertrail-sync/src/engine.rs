@@ -6,9 +6,10 @@ use papertrail_crypto::{
     digest, opaque_id, Account, Change, Changes, FolderCatalog, NoteData, Record, Revision, Secret,
     Vault, FOLDER_FORMAT,
 };
-use papertrail_storage::{atomic_write, Repository};
+use papertrail_storage::Repository;
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io,
@@ -16,7 +17,27 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncPhase {
+    Connecting,
+    CheckingServer,
+    PreparingFolders,
+    ScanningLocal,
+    Uploading(usize),
+    Fetching(usize),
+    Applying(usize),
+    Finishing,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SyncCounts {
+    pub uploaded: usize,
+    pub received: usize,
+    pub conflicts: usize,
+    pub deferred: usize,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tracked {
     pub path: PathBuf,
     pub head: Option<String>,
@@ -42,14 +63,14 @@ impl NoteMetadata {
         }
     }
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingConflict {
     pub operation: String,
     pub id: String,
     pub tracked: Tracked,
     pub revision: Revision,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Applying {
     pub revision: String,
     pub path: PathBuf,
@@ -57,7 +78,7 @@ pub struct Applying {
     pub source: Option<PathBuf>,
     pub source_body: Option<String>,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub version: u32,
     pub account: Option<Account>,
@@ -109,6 +130,7 @@ pub struct State {
 pub struct Engine {
     pub state: State,
     pub state_path: PathBuf,
+    journal: RefCell<crate::journal::Journal>,
     _lock: fs::File,
     pub local: crate::local::LocalAccess,
     pub local_changed: bool,
@@ -166,68 +188,34 @@ impl Engine {
             .open(path.with_extension("lock"))?;
         lock.try_lock_exclusive()
             .map_err(|_| error("Another client is already syncing"))?;
-        let state = if path.exists() {
-            let mut s: State = serde_json::from_slice(&fs::read(&path)?).map_err(|_| {
-                error(
-                    "Invalid sync journal; do not reset it without saving local notes/checkpoints",
-                )
-            })?;
-            if !matches!(s.version, 1..=4) {
-                return Err(error("Unsupported sync journal version"));
-            }
-            // V4 journals conflict publication and local projection observations.
-            // Old binaries must reject it rather than ignore pending side effects.
-            s.version = 4;
-            if s.cursor == 0
-                && s.notes.is_empty()
-                && s.applying.is_none()
-                && s.incoming.is_none()
-                && s.deferred.is_empty()
-            {
-                s.bootstrap_pending = true;
-            }
-            s
-        } else {
-            State {
-                version: 4,
-                bootstrap_pending: true,
-                ..State::default()
-            }
-        };
+        let (mut state, journal) = crate::journal::Journal::open(&path)?;
+        // Preserve bootstrap mode for older empty journals.
+        if state.cursor == 0
+            && state.notes.is_empty()
+            && state.applying.is_none()
+            && state.incoming.is_none()
+            && state.deferred.is_empty()
+        {
+            state.bootstrap_pending = true;
+        }
+        state.version = 4;
         Ok(Self {
             state,
             state_path: path,
+            journal: RefCell::new(journal),
             _lock: lock,
             local: crate::local::LocalAccess::default(),
             local_changed: false,
             metadata: BTreeMap::new(),
         })
     }
+
     pub fn save(&self) -> io::Result<()> {
-        fs::create_dir_all(
-            self.state_path
-                .parent()
-                .ok_or_else(|| error("Missing sync state directory"))?,
-        )?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(
-                self.state_path.parent().unwrap(),
-                fs::Permissions::from_mode(0o700),
-            )?;
-        }
-        atomic_write(
-            &self.state_path,
-            &serde_json::to_vec(&self.state).map_err(error)?,
-        )?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.state_path, fs::Permissions::from_mode(0o600))?;
-        }
-        Ok(())
+        self.journal
+            .borrow_mut()
+            .save(&self.state_path, &self.state)
     }
+
     pub fn bind(&mut self, a: &Account, v: &Vault) -> io::Result<()> {
         if self.state.account.as_ref().is_some_and(|old| old != a)
             || (!self.state.vault_id.is_empty() && self.state.vault_id != v.id)
@@ -250,6 +238,27 @@ impl Engine {
         settings: &Settings,
         protected: &[PathBuf],
     ) -> io::Result<String> {
+        let counts = self.run_with_progress(remote, config, key, settings, protected, |_| {})?;
+        Ok(self.sync_message(&counts))
+    }
+
+    pub(crate) fn sync_message(&self, counts: &SyncCounts) -> String {
+        format!(
+            "Synced through {} · {} conflict copies · {} updates deferred (editor or folder selection)",
+            self.state.cursor, counts.conflicts, counts.deferred
+        )
+    }
+
+    pub(crate) fn run_with_progress(
+        &mut self,
+        remote: &impl Remote,
+        config: &Config,
+        key: &Secret,
+        settings: &Settings,
+        protected: &[PathBuf],
+        report: impl Fn(SyncPhase),
+    ) -> io::Result<SyncCounts> {
+        report(SyncPhase::CheckingServer);
         self.metadata = settings
             .pinned_notes
             .iter()
@@ -276,6 +285,7 @@ impl Engine {
             .as_ref()
             .map(|c| c.deleted_folders.clone())
             .unwrap_or_default();
+        report(SyncPhase::PreparingFolders);
         self.prepare_folders(remote, config, key, settings, &live)?;
         if self
             .state
@@ -308,6 +318,7 @@ impl Engine {
         }
         let access = self.local.clone();
         remote.check_cancelled()?;
+        report(SyncPhase::ScanningLocal);
         {
             let activity = access
                 .lock()
@@ -324,7 +335,8 @@ impl Engine {
         }
         // Upload from the durable outbox before pulling. Retries use byte-identical
         // revisions and server-side idempotency, even if the first response was lost.
-        let mut conflicts = 0;
+        let mut counts = SyncCounts::default();
+        report(SyncPhase::Uploading(0));
         while let Some(index) = self
             .state
             .outgoing
@@ -364,6 +376,10 @@ impl Engine {
                 }
                 self.state.outgoing.remove(index);
                 self.save()?;
+                counts.uploaded += 1;
+                if counts.uploaded.is_multiple_of(32) {
+                    report(SyncPhase::Uploading(counts.uploaded));
+                }
             } else {
                 if r.parent.is_none() {
                     return Err(error(
@@ -381,26 +397,45 @@ impl Engine {
                     self.preserve_conflict(&r.id, "upload", &data, config, key)?;
                 }
                 self.state.outgoing.remove(index);
-                conflicts += 1;
+                counts.conflicts += 1;
                 self.save()?;
             }
         }
-        // Include the acknowledged upload checkpoints in the pull snapshot.
-        let mut first = Some(if self.state.incoming.is_some() {
+        // The preflight page already proves an idle replica is caught up.
+        // Fetch a new snapshot when a catalog or note upload moved the boundary.
+        let caught_up = !self.state.bootstrap_pending
+            && initial.changes.is_empty()
+            && initial.through == self.state.through;
+        report(SyncPhase::Fetching(0));
+        let mut first = Some(if self.state.incoming.is_some() || caught_up {
             initial
         } else {
             remote.changes(self.state.cursor, None)?
         });
         let mut boundary = None;
         remote.check_cancelled()?;
+        if !self.state.deferred.is_empty() {
+            report(SyncPhase::Applying(0));
+        }
         self.apply_deferred(config, key, protected)?;
         loop {
             remote.check_cancelled()?;
             let page = match first.take() {
                 Some(p) => p,
-                None => remote.changes(self.state.cursor, boundary)?,
+                None => {
+                    report(SyncPhase::Fetching(counts.received));
+                    remote.changes(self.state.cursor, boundary)?
+                }
             };
             self.validate_page(&page, boundary)?;
+            if page.changes.is_empty()
+                && self.state.incoming.is_none()
+                && page.next == self.state.through
+            {
+                break;
+            }
+            counts.received += page.changes.len();
+            report(SyncPhase::Applying(counts.received));
             boundary = Some(page.through);
             self.state.through = self.state.through.max(page.through);
             self.state.incoming = Some(page.clone());
@@ -433,11 +468,8 @@ impl Engine {
             self.save()?;
             self.apply_deferred(config, key, protected)?;
         }
-        Ok(format!(
-            "Synced through {} · {conflicts} conflict copies · {} updates deferred (editor or folder selection)",
-            self.state.cursor,
-            self.state.deferred.len()
-        ))
+        counts.deferred = self.state.deferred.len();
+        Ok(counts)
     }
     fn confirms_erasure(&self, original: &Revision, replacement: &Revision, key: &Secret) -> bool {
         if original.id != replacement.id
@@ -596,6 +628,12 @@ impl Engine {
             return Ok(());
         }
         let mut present = BTreeSet::new();
+        let mut note_ids = BTreeMap::new();
+        for (id, note) in &self.state.notes {
+            note_ids
+                .entry(note.path.clone())
+                .or_insert_with(|| id.clone());
+        }
         let folders: Vec<_> = self
             .state
             .bindings
@@ -615,13 +653,10 @@ impl Engine {
                     continue;
                 }
                 present.insert(path.clone());
-                let id = self
-                    .state
-                    .notes
-                    .iter()
-                    .find(|(_, t)| t.path == path)
-                    .map(|(id, _)| id.clone())
-                    .unwrap_or_else(opaque_id);
+                let id = note_ids
+                    .entry(path.clone())
+                    .or_insert_with(opaque_id)
+                    .clone();
                 if self.state.outgoing.iter().any(|r| r.note_id == id) {
                     continue;
                 }
@@ -937,7 +972,9 @@ impl Engine {
             self.state
                 .remote_heads
                 .insert(r.note_id.clone(), r.id.clone());
-            self.save()?;
+            // The incoming page or deferred queue is already durable. This
+            // branch has no filesystem side effects, so its metadata can be
+            // committed with the next checkpoint or replayed after a restart.
             return Ok(true);
         }
         let hash = digest(&serde_json::to_vec(r).map_err(error)?);
